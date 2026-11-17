@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["crates/layout-core", "crates/pdf-tools", "crates/app-core"]
+# src-tauri is intentionally NOT a member: it needs system WebView libraries,
+# while the three crates above build and test anywhere with plain `cargo test`.
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

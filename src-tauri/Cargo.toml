@@ -1,0 +1,31 @@
+[package]
+name = "label-layout"
+version = "0.1.0"
+description = "Offline PDF label layout optimizer"
+edition = "2021"
+
+[lib]
+name = "label_layout_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+app-core = { path = "../crates/app-core" }
+layout-core = { path = "../crates/layout-core" }
+pdf-tools = { path = "../crates/pdf-tools" }
+
+# Standalone workspace: keeps the heavy Tauri build separate from the core crates,
+# which test without any GUI libraries.
+[workspace]
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+opt-level = 3
+strip = true
