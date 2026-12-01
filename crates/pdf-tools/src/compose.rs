@@ -1,11 +1,12 @@
 use crate::geometry::{inherited, load_doc, num, page_geometry};
+use crate::layers::{hidden_for, key_of, layers, properties, replace_text, shown_text, unfilled};
 use crate::{PdfError, MM_PER_PT, PT_PER_MM};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ComposeLabel {
     pub id: u32,
     pub path: PathBuf,
@@ -13,6 +14,10 @@ pub struct ComposeLabel {
     /// size unless the user overrode it, in which case the artwork is centred and clipped.
     pub cell_w_mm: f64,
     pub cell_h_mm: f64,
+    /// Product layer to show in layered artwork (see `layers.rs`); `None` keeps the file's own view.
+    pub layer: Option<String>,
+    /// New text per text layer, keyed by layer name.
+    pub texts: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug)]
@@ -94,11 +99,14 @@ struct Imported {
     /// Visible artwork size, pt.
     vis_w: f64,
     vis_h: f64,
+    layers: Vec<ObjectId>,
+    hidden: BTreeSet<ObjectId>,
 }
 
 /// Copies the source document's objects into `dest` and wraps its first page as a
 /// Form XObject whose /Matrix bakes in the page's own /Rotate, box origin and /UserUnit.
-fn import_label(dest: &mut Document, path: &Path, bleed_pt: f64, warnings: &mut Vec<String>) -> Result<Imported, PdfError> {
+fn import_label(dest: &mut Document, label: &ComposeLabel, bleed_pt: f64, warnings: &mut Vec<String>) -> Result<Imported, PdfError> {
+    let path: &Path = &label.path;
     let mut src = load_doc(path)?;
     src.renumber_objects_with(dest.max_id + 1);
     let first = *src.get_pages().values().next().ok_or(PdfError::NoPages)?;
@@ -108,6 +116,14 @@ fn import_label(dest: &mut Document, path: &Path, bleed_pt: f64, warnings: &mut 
     let content = src.get_page_content(first)?;
     let resources = inherited(&src, first, b"Resources").cloned().unwrap_or(Object::Dictionary(Dictionary::new()));
     let group = src.get_object(first).ok().and_then(|o| o.as_dict().ok()).and_then(|d| d.get(b"Group").ok()).cloned();
+
+    let res = inherited(&src, first, b"Resources");
+    let hidden = hidden_for(&src, res, label.layer.as_deref(), &label.texts)?;
+    let content = replace_text(&src, res, &content, &label.texts)?;
+    for layer in unfilled(&src, res, &label.texts) {
+        warnings.push(format!("{}: layer \"{layer}\" was given no text, so its sample text will print.", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
+    }
+    let layers = layers(&src).0;
 
     dest.max_id = dest.max_id.max(src.max_id);
     dest.objects.extend(std::mem::take(&mut src.objects));
@@ -123,7 +139,7 @@ fn import_label(dest: &mut Document, path: &Path, bleed_pt: f64, warnings: &mut 
     if let Some(grp) = group { dict.set("Group", grp); }
     let form_id = dest.add_object(Stream::new(dict, content));
     let (vis_w, vis_h) = g.visible_pt();
-    Ok(Imported { form_id, vis_w, vis_h })
+    Ok(Imported { form_id, vis_w, vis_h, layers, hidden })
 }
 
 pub fn compose(input: &ComposeInput, out: &Path) -> Result<ExportReport, PdfError> {
@@ -139,7 +155,7 @@ pub fn compose(input: &ComposeInput, out: &Path) -> Result<ExportReport, PdfErro
     for id in &used {
         let l = input.labels.iter().find(|l| l.id == *id)
             .ok_or_else(|| PdfError::Invalid(format!("placement references label {id} which has no source file")))?;
-        let imp = import_label(&mut dest, &l.path, input.bleed_mm.max(0.0) * k, &mut warnings)?;
+        let imp = import_label(&mut dest, l, input.bleed_mm.max(0.0) * k, &mut warnings)?;
         imported.insert(*id, (imp, l));
     }
 
@@ -216,7 +232,14 @@ pub fn compose(input: &ComposeInput, out: &Path) -> Result<ExportReport, PdfErro
     }
     let count = kids.len() as i64;
     dest.objects.insert(pages_id, Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => count }));
-    let catalog_id = dest.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    let mut catalog = dictionary! { "Type" => "Catalog", "Pages" => pages_id };
+    // Layer visibility lives in the catalog: without it every hidden layer would print.
+    let all: Vec<Object> = imported.values().flat_map(|(i, _)| &i.layers).map(|id| Object::Reference(*id)).collect();
+    if !all.is_empty() {
+        let off: Vec<Object> = imported.values().flat_map(|(i, _)| &i.hidden).map(|id| Object::Reference(*id)).collect();
+        catalog.set("OCProperties", dictionary! { "OCGs" => all.clone(), "D" => dictionary! { "OFF" => off, "Order" => all } });
+    }
+    let catalog_id = dest.add_object(catalog);
     dest.trailer.set("Root", catalog_id);
     dest.prune_objects();
     dest.compress();
@@ -299,6 +322,11 @@ pub fn verify_export(path: &Path, input: &ComposeInput) -> Result<Vec<String>, P
     let mut art_mm: BTreeMap<u32, (f64, f64)> = BTreeMap::new();
     let mut src_images = 0usize;
     let mut src_content: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
+    // Per label: each layer resource name its content uses, and whether it must be hidden.
+    let mut src_layers: BTreeMap<u32, Vec<(Vec<u8>, bool)>> = BTreeMap::new();
+    // Per label: resource name of each text layer and the text it must show.
+    let mut src_texts: BTreeMap<u32, Vec<(Vec<u8>, String, String)>> = BTreeMap::new();
+    let (out_all, out_hidden) = layers(&doc);
     for id in input.placements.iter().map(|p| p.label_id).collect::<BTreeSet<_>>() {
         let l = input.labels.iter().find(|l| l.id == id).unwrap();
         let src = load_doc(&l.path)?;
@@ -306,7 +334,11 @@ pub fn verify_export(path: &Path, input: &ComposeInput) -> Result<Vec<String>, P
         let g = page_geometry(&src, first, &mut vec![])?;
         art_mm.insert(id, g.visible_mm());
         src_images += count_images(&src);
-        src_content.insert(id, src.get_page_content(first)?);
+        let res = inherited(&src, first, b"Resources");
+        let hidden = hidden_for(&src, res, l.layer.as_deref(), &l.texts)?;
+        src_layers.insert(id, properties(&src, res).into_iter().map(|(k, ocg)| (k, hidden.contains(&ocg))).collect());
+        src_texts.insert(id, l.texts.iter().flat_map(|(name, text)| key_of(&src, res, name).into_iter().map(move |k| (k, name.clone(), text.clone()))).collect());
+        src_content.insert(id, replace_text(&src, res, &src.get_page_content(first)?, &l.texts)?);
     }
 
     let mut drawn_total = 0usize;
@@ -410,6 +442,14 @@ pub fn verify_export(path: &Path, input: &ComposeInput) -> Result<Vec<String>, P
                     if src_content.get(&id).map(|c| c != &got).unwrap_or(true) {
                         return fail(format!("artwork of label {id} differs from the source PDF"));
                     }
+                    let drawn = properties(&doc, form.dict.get(b"Resources").ok());
+                    for (key, hide) in src_layers.get(&id).into_iter().flatten() {
+                        let ok = drawn.iter().any(|(k, ocg)| k == key && out_all.contains(ocg) && out_hidden.contains(ocg) == *hide);
+                        if !ok { return fail(format!("label {id}: a layer is not {} as planned", if *hide { "hidden" } else { "shown" })); }
+                    }
+                    for (key, name, text) in src_texts.get(&id).into_iter().flatten() {
+                        if &shown_text(&got, key) != text { return fail(format!("label {id}: layer {name} does not show \"{text}\"")); }
+                    }
                 }
                 _ => {}
             }
@@ -469,9 +509,13 @@ pub fn verify_export(path: &Path, input: &ComposeInput) -> Result<Vec<String>, P
     let mut checks = vec![
         format!("{} sheet(s) of {:.1}×{:.1} mm, unrotated, 100% scale", input.pages, input.sheet_w_mm, input.sheet_h_mm),
         format!("{drawn_total} label(s) found at their exact planned position and size (±{TOL_MM} mm)"),
-        "artwork content streams are byte-identical to the source PDFs (vector data preserved)".into(),
+        if src_texts.values().all(Vec::is_empty) { "artwork content streams are byte-identical to the source PDFs (vector data preserved)".into() }
+        else { "artwork content streams match the source PDFs except the replaced layer text (vector data preserved)".to_string() },
         format!("no rasterisation: {out_images} embedded image(s) in output vs {src_images} in sources"),
     ];
+    let n_hidden = src_layers.values().flatten().filter(|l| l.1).count();
+    if n_hidden > 0 { checks.push(format!("{n_hidden} artwork layer(s) are switched off as planned")); }
+    for (_, name, text) in src_texts.values().flatten() { checks.push(format!("layer {name} reads \"{text}\"")); }
     if marks_total > 0 { checks.push(format!("{marks_total} cutting mark(s) drawn at their planned positions, {:.2} mm thick", input.mark_width_mm)); }
     if bleed > 0.0 { checks.push(format!("{bleed} mm bleed: artwork clip box extends {bleed} mm beyond each trim edge")); }
     if let Some([x, y, w, h]) = input.clip_mm {

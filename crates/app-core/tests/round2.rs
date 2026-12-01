@@ -117,7 +117,7 @@ fn export_with_marks_bleed_and_summary_is_verified_end_to_end() {
     let b = pdf(&d, "b.pdf", 30.0, 30.0);
     let mk = |id, path: String, w, h, qty, required, extra| LabelInput {
         spec: LabelSpec { id, width: w, height: h, quantity: qty, can_rotate: true, required, max_extra: extra, whitespace: Margins::default() },
-        path: Some(path), name: Some(format!("Label {id}")),
+        path: Some(path), name: Some(format!("Label {id}")), layer: None, texts: Default::default(),
     };
     let labels = vec![mk(1, a, 60.0, 40.0, 9, true, 3), mk(2, b, 30.0, 30.0, 40, false, 0)];
     for mode in [CutMode::None, CutMode::Separators, CutMode::CropMarks, CutMode::FullLines] {
@@ -145,7 +145,7 @@ fn export_refuses_layouts_that_violate_marks_or_spacing() {
     let a = pdf(&d, "a.pdf", 60.0, 40.0);
     let labels = vec![LabelInput {
         spec: LabelSpec { id: 1, width: 60.0, height: 40.0, quantity: 2, can_rotate: true, required: true, max_extra: 0, whitespace: Margins::default() },
-        path: Some(a), name: None,
+        path: Some(a), name: None, layer: None, texts: Default::default(),
     }];
     let mut s = Settings::default();
     s.cut.mode = CutMode::CropMarks;
@@ -166,7 +166,7 @@ fn export_with_labels_overlapping_the_margin_is_verified_and_stays_on_paper() {
     let a = pdf(&d, "a.pdf", 100.0, 100.0);
     let labels = vec![LabelInput {
         spec: LabelSpec { id: 1, width: 100.0, height: 100.0, quantity: 6, can_rotate: true, required: true, max_extra: 0, whitespace: Margins { top: 1.0, right: 1.0, bottom: 1.0, left: 1.0 } },
-        path: Some(a), name: None,
+        path: Some(a), name: None, layer: None, texts: Default::default(),
     }];
     for mode in [CutMode::None, CutMode::Separators, CutMode::FullLines] {
         let mut s = Settings::default();
@@ -216,7 +216,7 @@ fn hide_in_margins_export_clips_labels_that_overlap_the_printer_margin() {
     let a = pdf(&d, "a.pdf", 100.0, 100.0);
     let labels = vec![LabelInput {
         spec: LabelSpec { id: 1, width: 100.0, height: 100.0, quantity: 4, can_rotate: true, required: true, max_extra: 0, whitespace: Margins::uniform(1.0) },
-        path: Some(a), name: None,
+        path: Some(a), name: None, layer: None, texts: Default::default(),
     }];
     let mut s = Settings::default();
     s.sheet.respect_printer_area = true;
@@ -244,7 +244,7 @@ fn export_refuses_a_run_that_is_short_of_required_labels() {
     let a = pdf(&d, "a.pdf", 60.0, 40.0);
     let labels = vec![LabelInput {
         spec: LabelSpec { id: 1, width: 60.0, height: 40.0, quantity: 6, can_rotate: true, required: true, max_extra: 0, whitespace: Margins::default() },
-        path: Some(a), name: Some("Product A".into()),
+        path: Some(a), name: Some("Product A".into()), layer: None, texts: Default::default(),
     }];
     let s = Settings::default();
     let layout = app_core::optimize(&labels, &s).unwrap();

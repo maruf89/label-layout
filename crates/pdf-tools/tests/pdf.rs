@@ -82,7 +82,7 @@ fn a4_input(labels: Vec<ComposeLabel>, placements: Vec<PlacementIn>, pages: u32)
 }
 
 fn label(id: u32, path: PathBuf, w: f64, h: f64) -> ComposeLabel {
-    ComposeLabel { id, path, cell_w_mm: w, cell_h_mm: h }
+    ComposeLabel { id, path, cell_w_mm: w, cell_h_mm: h, ..Default::default() }
 }
 
 fn subtype_count(doc: &Document, name: &[u8]) -> usize {
@@ -391,4 +391,138 @@ fn hiding_ink_in_the_margins_clips_every_sheet_and_is_verified() {
     let out2 = tmp("clip-none.pdf");
     compose(&plain, &out2).unwrap();
     assert!(pdf_tools::verify_export(&out2, &input).is_err());
+}
+
+/// A label exported with layers (Illustrator keeps hidden ones in the file) must keep them
+/// hidden: losing the catalog's layer settings prints every hidden layer.
+#[test]
+fn hidden_layers_stay_hidden() {
+    use lopdf::{dictionary, Object};
+    let d = std::env::temp_dir().join(format!("labellayout-layers-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let src = d.join("layered.pdf");
+    let mut doc = make_label_pdf(&SampleSpec::new("A", 60.0, 40.0, (0.9, 0.3, 0.3)));
+    let shown = doc.add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal("shown") });
+    let hidden = doc.add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal("hidden") });
+    let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    doc.get_object_mut(root).unwrap().as_dict_mut().unwrap().set("OCProperties", dictionary! {
+        "OCGs" => vec![shown.into(), hidden.into()],
+        "D" => dictionary! { "OFF" => vec![hidden.into()] },
+    });
+    // the page refers to the hidden layer, as marked content in a real layered PDF does
+    let page = *doc.get_pages().values().next().unwrap();
+    let res = doc.get_dictionary(page).unwrap().get(b"Resources").unwrap().clone();
+    let (res_id, res) = doc.dereference(&res).map(|(id, o)| (id, o.as_dict().unwrap().clone())).unwrap();
+    let mut res = res;
+    res.set("Properties", dictionary! { "MC0" => hidden });
+    match res_id {
+        Some(id) => *doc.get_object_mut(id).unwrap() = res.into(),
+        None => doc.get_object_mut(page).unwrap().as_dict_mut().unwrap().set("Resources", res),
+    }
+    doc.save(&src).unwrap();
+
+    let input = ComposeInput {
+        sheet_w_mm: 210.0, sheet_h_mm: 297.0, pages: 1,
+        labels: vec![label(1, src, 60.0, 40.0)],
+        placements: vec![PlacementIn { label_id: 1, page: 0, x: 10.0, y: 10.0, w: 60.0, h: 40.0, rotated: false }],
+        ..Default::default()
+    };
+    let out = d.join("out.pdf");
+    compose(&input, &out).unwrap();
+
+    let written = lopdf::Document::load(&out).unwrap();
+    let props = written.catalog().unwrap().get(b"OCProperties").expect("layer settings lost").as_dict().unwrap();
+    let off = props.get(b"D").unwrap().as_dict().unwrap().get(b"OFF").unwrap().as_array().unwrap();
+    let names: Vec<_> = off.iter().map(|r| written.get_dictionary(r.as_reference().unwrap()).unwrap()
+        .get(b"Name").unwrap().as_str().unwrap().to_vec()).collect();
+    assert_eq!(names, vec![b"hidden".to_vec()]);
+    assert_eq!(props.get(b"OCGs").unwrap().as_array().unwrap().len(), 2);
+
+    // and the verifier notices if the setting is dropped
+    let mut broken = lopdf::Document::load(&out).unwrap();
+    let root = broken.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    broken.get_object_mut(root).unwrap().as_dict_mut().unwrap().remove(b"OCProperties");
+    let bad = d.join("broken.pdf");
+    broken.save(&bad).unwrap();
+    assert!(pdf_tools::verify_export(&bad, &input).is_err());
+}
+
+/// One file holding every product as a layer, plus batch text layers with sample text.
+fn layered_artwork(path: &Path, glyphs: &str) {
+    use lopdf::{dictionary, Object, Stream};
+    let mut doc = make_label_pdf(&SampleSpec::new("A", 60.0, 40.0, (0.9, 0.3, 0.3)));
+    let names = ["hidden", "visible", "sku-a", "sku-b", "batch-date", "batch-ref"];
+    let ids: Vec<_> = names.iter().map(|n| doc.add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal(*n) })).collect();
+    // the way the file was saved: sku-b showing, the batch layers switched off
+    let off: Vec<Object> = [0, 2, 4, 5].iter().map(|i| ids[*i].into()).collect();
+    let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    doc.get_object_mut(root).unwrap().as_dict_mut().unwrap().set("OCProperties", dictionary! {
+        "OCGs" => ids.iter().map(|i| Object::from(*i)).collect::<Vec<_>>(), "D" => dictionary! { "OFF" => off },
+    });
+    // a subset font: only the characters in `glyphs` (and the space) have a width
+    let widths: Vec<Object> = (32u8..127).map(|c| Object::Integer(if c == b' ' || glyphs.contains(c as char) { 500 } else { 0 })).collect();
+    let font = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "TrueType", "BaseFont" => "ABCDEF+Sample",
+        "Encoding" => "WinAnsiEncoding", "FirstChar" => 32, "LastChar" => 126, "Widths" => widths });
+    let mut props = lopdf::Dictionary::new();
+    for (i, id) in ids.iter().enumerate() { props.set(format!("MC{i}"), Object::Reference(*id)); }
+    let mut content = String::new();
+    for i in 0..4 { content.push_str(&format!("/OC /MC{i} BDC 0 0 1 1 re f EMC\n")); }
+    content.push_str("/OC /MC4 BDC BT /F9 4 Tf 5 5 Td (00/00/0000 )Tj ET EMC\n");
+    content.push_str("/OC /MC5 BDC BT /F9 4 Tf 0.1 Tc 5 12 Td [(L)-18(OT )] TJ 0 Tc (0123456789-)Tj ET EMC\n");
+    let content = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+    let page = *doc.get_pages().values().next().unwrap();
+    let page = doc.get_object_mut(page).unwrap().as_dict_mut().unwrap();
+    page.set("Contents", content);
+    page.set("Resources", dictionary! { "Font" => dictionary! { "F9" => font }, "Properties" => props });
+    doc.save(path).unwrap();
+}
+
+fn layered_input(src: PathBuf, layer: &str, lot: &str) -> ComposeInput {
+    let mut l = label(1, src, 60.0, 40.0);
+    l.layer = Some(layer.into());
+    l.texts = [("batch-date".to_string(), "01/12/2027".to_string()), ("batch-ref".to_string(), lot.to_string())].into();
+    ComposeInput {
+        sheet_w_mm: 210.0, sheet_h_mm: 297.0, pages: 1, labels: vec![l],
+        placements: vec![PlacementIn { label_id: 1, page: 0, x: 10.0, y: 10.0, w: 60.0, h: 40.0, rotated: false }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn one_product_layer_is_shown_and_batch_text_is_replaced() {
+    let src = tmp("layered-select.pdf");
+    layered_artwork(&src, "0123456789-/LOT");
+    let input = layered_input(src.clone(), "sku-a", "LOT 261201-1");
+    let out = tmp("layered-select-out.pdf");
+    compose(&input, &out).unwrap();
+
+    let doc = Document::load(&out).unwrap();
+    let props = doc.catalog().unwrap().get(b"OCProperties").unwrap().as_dict().unwrap();
+    let off = props.get(b"D").unwrap().as_dict().unwrap().get(b"OFF").unwrap().as_array().unwrap();
+    let mut names: Vec<String> = off.iter().map(|r| String::from_utf8_lossy(doc.get_dictionary(r.as_reference().unwrap()).unwrap()
+        .get(b"Name").unwrap().as_str().unwrap()).into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["hidden", "sku-b"]);
+
+    let form = doc.objects.values().filter_map(|o| o.as_stream().ok())
+        .find(|s| s.dict.get(b"Subtype").ok().and_then(|v| v.as_name().ok()) == Some(b"Form")).unwrap();
+    let text = String::from_utf8_lossy(&form.decompressed_content().unwrap_or_else(|_| form.content.clone())).into_owned();
+    assert!(text.contains("(01/12/2027) Tj") && text.contains("(LOT 261201-1) Tj"), "{text}");
+    assert!(!text.contains("00/00/0000") && !text.contains("0123456789-"), "sample text left behind: {text}");
+
+    // the verifier rejects the file if it is checked against a different batch or product
+    assert!(pdf_tools::verify_export(&out, &layered_input(src.clone(), "sku-a", "LOT 261201-2")).is_err());
+    assert!(pdf_tools::verify_export(&out, &layered_input(src, "sku-b", "LOT 261201-1")).is_err());
+}
+
+#[test]
+fn unknown_layers_and_missing_characters_stop_the_export() {
+    let src = tmp("layered-bad.pdf");
+    layered_artwork(&src, "0/LOT");
+    let out = tmp("layered-bad-out.pdf");
+    let err = compose(&layered_input(src.clone(), "sku-z", "LOT 0"), &out).unwrap_err().to_string();
+    assert!(err.contains("sku-z") && err.contains("sku-a"), "{err}");
+    let err = compose(&layered_input(src, "sku-a", "LOT 261201-1"), &out).unwrap_err().to_string();
+    assert!(err.contains("missing") && err.contains('2'), "{err}");
+    assert!(!out.exists());
 }

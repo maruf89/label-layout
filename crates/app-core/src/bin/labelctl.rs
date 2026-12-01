@@ -4,6 +4,7 @@
 //!   labelctl pack out.pdf a.pdf:30 b.pdf:15 [--paper A4] [--landscape] [--margin 5]
 //!            [--gap 2] [--effort fast|balanced|thorough] [--no-rotate]
 //!            [--marks none|separators|crop|full] [--bleed MM] [--summary]
+//!            [--layer NAME] [--set LAYER=TEXT]...   (layered artwork; applies to every file)
 
 use app_core::{export, inspect, ExportRequest, LabelInput};
 use layout_core::{paper_preset, CutMode, Effort, LabelSpec, Margins, Settings};
@@ -25,7 +26,7 @@ fn main() {
             if let Err(e) = pack(&args[1..]) { eprintln!("error: {e}"); std::process::exit(1); }
         }
         _ => {
-            eprintln!("usage:\n  labelctl inspect FILE...\n  labelctl pack OUT.pdf FILE[:QTY]... [--paper A4] [--landscape] [--margin MM] [--gap MM] [--effort fast|balanced|thorough] [--no-rotate] [--marks none|separators|crop|full] [--bleed MM] [--summary]");
+            eprintln!("usage:\n  labelctl inspect FILE...\n  labelctl pack OUT.pdf FILE[:QTY]... [--paper A4] [--landscape] [--margin MM] [--gap MM] [--effort fast|balanced|thorough] [--no-rotate] [--marks none|separators|crop|full] [--bleed MM] [--summary] [--layer NAME] [--set LAYER=TEXT]...");
             std::process::exit(2);
         }
     }
@@ -37,6 +38,7 @@ fn pack(args: &[String]) -> Result<(), String> {
     let (mut paper, mut landscape) = ("A4".to_string(), false);
     let mut files: Vec<(String, u32)> = vec![];
     let mut summary = false;
+    let (mut layer, mut texts) = (None, std::collections::BTreeMap::new());
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         let mut val = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value"));
@@ -53,6 +55,12 @@ fn pack(args: &[String]) -> Result<(), String> {
                 _ => return Err("--marks must be none, separators, crop or full".into()),
             },
             "--summary" => summary = true,
+            "--layer" => layer = Some(val("--layer")?),
+            "--set" => {
+                let v = val("--set")?;
+                let (k, t) = v.split_once('=').ok_or("--set needs LAYER=TEXT")?;
+                texts.insert(k.to_string(), t.to_string());
+            }
             f => {
                 let (path, qty) = match f.rsplit_once(':') { Some((p, q)) if q.parse::<u32>().is_ok() => (p, q.parse().unwrap()), _ => (f, 1) };
                 files.push((path.to_string(), qty));
@@ -71,6 +79,8 @@ fn pack(args: &[String]) -> Result<(), String> {
             spec: LabelSpec { id: i as u32, width: info.width_mm, height: info.height_mm, quantity: *qty, can_rotate: true, required: true, max_extra: 0, whitespace: Margins::default() },
             path: Some(r.path.clone()),
             name: Some(r.name.clone()),
+            layer: layer.clone(),
+            texts: texts.clone(),
         });
     }
 

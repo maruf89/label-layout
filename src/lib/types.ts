@@ -56,7 +56,7 @@ export interface LabelSpec {
   /** Blank space inside the trim per side (label orientation); may overlap the paper margin. */
   whitespace: Margins
 }
-export interface LabelInput extends LabelSpec { path: string | null; name: string | null }
+export interface LabelInput extends LabelSpec { path: string | null; name: string | null; layer?: string | null; texts?: Record<string, string> }
 
 export interface Placement {
   labelId: number

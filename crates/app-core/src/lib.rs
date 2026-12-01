@@ -4,6 +4,7 @@
 use layout_core::{validate, Analysis, LabelSpec, Layout, Placement, Settings, TemplateReport, TemplateRequest};
 use pdf_tools::{ComposeInput, ComposeLabel, ExportReport, MarkIn, PdfInfo, PlacementIn};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -16,6 +17,12 @@ pub struct LabelInput {
     /// Display name (used on the summary page).
     #[serde(default)]
     pub name: Option<String>,
+    /// Layered artwork: the product layer to show.
+    #[serde(default)]
+    pub layer: Option<String>,
+    /// Layered artwork: new text per text layer (e.g. batch-date).
+    #[serde(default)]
+    pub texts: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -142,7 +149,7 @@ pub fn export(req: &ExportRequest) -> Result<ExportReport, String> {
         if let (Ok(a), Ok(b)) = (std::fs::canonicalize(p), std::fs::canonicalize(&out)) {
             if a == b { return Err("The export would overwrite one of your source label PDFs. Choose a different file name.".into()); }
         }
-        labels.push(ComposeLabel { id: l.spec.id, path: PathBuf::from(p), cell_w_mm: l.spec.width, cell_h_mm: l.spec.height });
+        labels.push(ComposeLabel { id: l.spec.id, path: PathBuf::from(p), cell_w_mm: l.spec.width, cell_h_mm: l.spec.height, layer: l.layer.clone(), texts: l.texts.clone() });
     }
     // Marks come from the same function the preview and the validator use.
     let mut all_marks = layout_core::cuts::marks(&req.placements, &req.settings);

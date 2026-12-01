@@ -3,6 +3,7 @@
 //! XObject that is drawn at its exact physical size.
 
 pub mod compose;
+mod layers;
 pub mod geometry;
 pub mod testutil;
 
