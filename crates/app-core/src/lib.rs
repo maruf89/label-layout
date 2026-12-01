@@ -1,8 +1,8 @@
 //! app-core: the thin, UI-agnostic application layer shared by the desktop app
 //! (src-tauri) and the `labelctl` command-line tool.
 
-use layout_core::{validate, LabelSpec, Layout, Placement, Settings};
-use pdf_tools::{ComposeInput, ComposeLabel, ExportReport, PdfInfo, PlacementIn};
+use layout_core::{validate, Analysis, LabelSpec, Layout, Placement, Settings, TemplateReport, TemplateRequest};
+use pdf_tools::{ComposeInput, ComposeLabel, ExportReport, MarkIn, PdfInfo, PlacementIn};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -13,6 +13,9 @@ pub struct LabelInput {
     pub spec: LabelSpec,
     /// Source PDF (required for export).
     pub path: Option<String>,
+    /// Display name (used on the summary page).
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -40,6 +43,23 @@ pub fn optimize(labels: &[LabelInput], settings: &Settings) -> Result<Layout, St
     layout_core::optimize(&specs, settings)
 }
 
+/// Re-optimizes around fixed placements (labels the user placed by hand).
+pub fn reoptimize(labels: &[LabelInput], settings: &Settings, pinned: &[Placement]) -> Result<Layout, String> {
+    let specs: Vec<LabelSpec> = labels.iter().map(|l| l.spec.clone()).collect();
+    layout_core::optimize_with_pins(&specs, settings, pinned)
+}
+
+/// Validation, marks and statistics for a hand-edited set of placements.
+pub fn check_layout(labels: &[LabelInput], settings: &Settings, placements: &[Placement]) -> Analysis {
+    let specs: Vec<LabelSpec> = labels.iter().map(|l| l.spec.clone()).collect();
+    layout_core::analyze(&specs, placements, settings)
+}
+
+/// Label sizes (within the requested ranges) that use the sheet best, every one validated.
+pub fn recommend_templates(settings: &Settings, request: &TemplateRequest) -> Result<TemplateReport, String> {
+    layout_core::recommend(settings, request)
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportRequest {
@@ -48,6 +68,50 @@ pub struct ExportRequest {
     pub pages: u32,
     pub placements: Vec<Placement>,
     pub output_path: String,
+    /// Append a page with counts per label and per sheet.
+    #[serde(default)]
+    pub include_summary: bool,
+}
+
+fn summary_lines(req: &ExportRequest) -> Vec<String> {
+    let s = &req.settings;
+    let name = |id: u32| req.labels.iter().find(|l| l.spec.id == id)
+        .map(|l| l.name.clone().unwrap_or_else(|| format!("Label {id}"))).unwrap_or_else(|| format!("Label {id}"));
+    let size = |id: u32| req.labels.iter().find(|l| l.spec.id == id).map(|l| format!("{:.1} x {:.1} mm", l.spec.width, l.spec.height)).unwrap_or_default();
+    let total = req.placements.len();
+    let extra = req.placements.iter().filter(|p| !p.required).count();
+    let usable = s.usable();
+    let area: f64 = req.placements.iter().map(|p| p.w * p.h).sum();
+    let mut out = vec![
+        "Label layout summary".to_string(),
+        format!("{} sheet(s), {:.1} x {:.1} mm   |   {} labels ({} required, {} extra)", req.pages, s.sheet.width, s.sheet.height, total, total - extra, extra),
+        format!("Utilisation of printable area: {:.1}%   |   spacing {:.1} x {:.1} mm   |   bleed {:.1} mm",
+            if req.pages > 0 && usable.area() > 0.0 { area / (usable.area() * req.pages as f64) * 100.0 } else { 0.0 }, s.gap_x(), s.gap_y(), s.bleed_mm()),
+        String::new(),
+        "# Totals per label".to_string(),
+    ];
+    let mut ids: Vec<u32> = req.placements.iter().map(|p| p.label_id).collect();
+    ids.sort();
+    ids.dedup();
+    for id in &ids {
+        let (r, e, rot) = req.placements.iter().filter(|p| p.label_id == *id).fold((0, 0, 0), |a, p| (a.0 + p.required as u32, a.1 + !p.required as u32, a.2 + p.rotated as u32));
+        out.push(format!("{}  ({})  -  {} required{}{}", name(*id), size(*id), r,
+            if e > 0 { format!(" + {e} extra") } else { String::new() },
+            if rot > 0 { format!(", {rot} rotated") } else { String::new() }));
+    }
+    for page in 0..req.pages {
+        out.push(String::new());
+        out.push(format!("# Sheet {}", page + 1));
+        for id in &ids {
+            let (r, e) = req.placements.iter().filter(|p| p.page == page && p.label_id == *id).fold((0, 0), |a, p| (a.0 + p.required as u32, a.1 + !p.required as u32));
+            if r + e > 0 {
+                out.push(format!("{}  -  {}{}", name(*id), r, if e > 0 { format!(" + {e} extra") } else { String::new() }));
+            }
+        }
+    }
+    out.push(String::new());
+    out.push("This page is only a summary. Do not print it with the sheets.".into());
+    out
 }
 
 /// Validates the layout again from scratch, composes the PDF, then verifies the
@@ -61,6 +125,14 @@ pub fn export(req: &ExportRequest) -> Result<ExportReport, String> {
     if req.placements.is_empty() {
         return Err("There is nothing to export. Run Optimize first.".into());
     }
+    // Validation catches too many copies; a short run (e.g. a label that did not fit) is caught here.
+    for l in req.labels.iter().filter(|l| l.spec.required) {
+        let placed = req.placements.iter().filter(|p| p.label_id == l.spec.id && p.required).count() as u32;
+        if placed < l.spec.quantity {
+            let name = l.name.clone().unwrap_or_else(|| format!("Label {}", l.spec.id));
+            return Err(format!("\"{name}\" needs {} copies but only {placed} are on the sheets, so the export was stopped. Make the label fit the printable area or lower its quantity, then Optimize again.", l.spec.quantity));
+        }
+    }
     let mut out = PathBuf::from(&req.output_path);
     if out.extension().map_or(true, |e| !e.eq_ignore_ascii_case("pdf")) { out.set_extension("pdf"); }
 
@@ -72,7 +144,21 @@ pub fn export(req: &ExportRequest) -> Result<ExportReport, String> {
         }
         labels.push(ComposeLabel { id: l.spec.id, path: PathBuf::from(p), cell_w_mm: l.spec.width, cell_h_mm: l.spec.height });
     }
+    // Marks come from the same function the preview and the validator use.
+    let mut all_marks = layout_core::cuts::marks(&req.placements, &req.settings);
+    if req.settings.cut.outline { all_marks.extend(layout_core::cuts::outlines(&req.placements, &req.settings)); }
+    let marks: Vec<MarkIn> = all_marks.into_iter()
+        .map(|m| MarkIn { page: m.page, x1: m.x1, y1: m.y1, x2: m.x2, y2: m.y2 }).collect();
     let input = ComposeInput {
+        bleed_mm: req.settings.bleed_mm(),
+        marks,
+        mark_width_mm: req.settings.cut.thickness.max(0.01),
+        mark_rgb: req.settings.cut.rgb(),
+        summary: req.include_summary.then(|| summary_lines(req)),
+        clip_mm: req.settings.cut.hide_in_margins.then(|| {
+            let u = req.settings.sheet.usable();
+            [u.x, u.y, u.w, u.h]
+        }),
         sheet_w_mm: req.settings.sheet.width,
         sheet_h_mm: req.settings.sheet.height,
         pages: req.pages,
@@ -83,3 +169,7 @@ pub fn export(req: &ExportRequest) -> Result<ExportReport, String> {
     };
     pdf_tools::compose(&input, &out).map_err(|e| e.to_string())
 }
+
+pub mod library;
+pub mod presets;
+pub mod project;

@@ -1,0 +1,13 @@
+{
+  "graftReads": 0,
+  "sourceReads": 15,
+  "savedTokens": 0,
+  "injectedPointers": [],
+  "nudges": 0,
+  "promptAsks": 4,
+  "lastBillingUuid": "31249ffe-166e-4619-a6eb-bc953243e7be",
+  "inputCostMicros": 1475861,
+  "inputTokensBilled": 3536341,
+  "host": "claude-code",
+  "summarized": true
+}

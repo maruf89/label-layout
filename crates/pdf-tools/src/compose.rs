@@ -29,13 +29,34 @@ pub struct PlacementIn {
     pub rotated: bool,
 }
 
-#[derive(Clone, Debug)]
+/// A straight cutting mark, mm, top-left origin.
+#[derive(Clone, Copy, Debug)]
+pub struct MarkIn {
+    pub page: u32,
+    pub x1: f64,
+    pub y1: f64,
+    pub x2: f64,
+    pub y2: f64,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct ComposeInput {
     pub sheet_w_mm: f64,
     pub sheet_h_mm: f64,
     pub pages: u32,
     pub labels: Vec<ComposeLabel>,
     pub placements: Vec<PlacementIn>,
+    /// Bleed, mm. The artwork's clip box grows by this on every side so artwork that
+    /// extends past the trim line is kept; the placements themselves are trim rectangles.
+    pub bleed_mm: f64,
+    pub marks: Vec<MarkIn>,
+    pub mark_width_mm: f64,
+    pub mark_rgb: [f64; 3],
+    /// Optional text for an extra last page (first line is the title).
+    pub summary: Option<Vec<String>>,
+    /// When set, everything on each sheet (artwork and marks) is clipped to this rectangle
+    /// (x, y, w, h in mm, top-left origin), so no ink lands in the paper margin.
+    pub clip_mm: Option<[f64; 4]>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -77,7 +98,7 @@ struct Imported {
 
 /// Copies the source document's objects into `dest` and wraps its first page as a
 /// Form XObject whose /Matrix bakes in the page's own /Rotate, box origin and /UserUnit.
-fn import_label(dest: &mut Document, path: &Path, warnings: &mut Vec<String>) -> Result<Imported, PdfError> {
+fn import_label(dest: &mut Document, path: &Path, bleed_pt: f64, warnings: &mut Vec<String>) -> Result<Imported, PdfError> {
     let mut src = load_doc(path)?;
     src.renumber_objects_with(dest.max_id + 1);
     let first = *src.get_pages().values().next().ok_or(PdfError::NoPages)?;
@@ -95,7 +116,7 @@ fn import_label(dest: &mut Document, path: &Path, warnings: &mut Vec<String>) ->
         "Type" => "XObject",
         "Subtype" => "Form",
         "FormType" => 1,
-        "BBox" => reals(&g.bbox),
+        "BBox" => reals(&[g.bbox[0] - bleed_pt, g.bbox[1] - bleed_pt, g.bbox[2] + bleed_pt, g.bbox[3] + bleed_pt]),
         "Matrix" => reals(&g.matrix()),
         "Resources" => resources,
     };
@@ -118,7 +139,7 @@ pub fn compose(input: &ComposeInput, out: &Path) -> Result<ExportReport, PdfErro
     for id in &used {
         let l = input.labels.iter().find(|l| l.id == *id)
             .ok_or_else(|| PdfError::Invalid(format!("placement references label {id} which has no source file")))?;
-        let imp = import_label(&mut dest, &l.path, &mut warnings)?;
+        let imp = import_label(&mut dest, &l.path, input.bleed_mm.max(0.0) * k, &mut warnings)?;
         imported.insert(*id, (imp, l));
     }
 
@@ -126,9 +147,13 @@ pub fn compose(input: &ComposeInput, out: &Path) -> Result<ExportReport, PdfErro
     for (id, (imp, _)) in &imported { xobjects.set(format!("L{id}"), Object::Reference(imp.form_id)); }
     let resources_id = dest.add_object(dictionary! { "XObject" => xobjects });
 
+    let bleed_pt = input.bleed_mm.max(0.0) * k;
     let mut kids = vec![];
     for page in 0..input.pages {
         let mut s = String::new();
+        if let Some([cx, cy, cw, ch]) = input.clip_mm {
+            s.push_str(&format!("q\n{:.5} {:.5} {:.5} {:.5} re W n\n", cx * k, sheet_h - (cy + ch) * k, cw * k, ch * k));
+        }
         for p in input.placements.iter().filter(|p| p.page == page) {
             let (imp, label) = &imported[&p.label_id];
             let (cw, ch) = (label.cell_w_mm * k, label.cell_h_mm * k);
@@ -150,10 +175,21 @@ pub fn compose(input: &ComposeInput, out: &Path) -> Result<ExportReport, PdfErro
                 s.push_str(&format!("1 0 0 1 {:.5} {:.5} cm\n", x, y_bottom));
             }
             if fit {
-                s.push_str(&format!("0 0 {:.5} {:.5} re W n\n1 0 0 1 {:.5} {:.5} cm\n", cw, ch, ox, oy));
+                s.push_str(&format!("{:.5} {:.5} {:.5} {:.5} re W n\n1 0 0 1 {:.5} {:.5} cm\n", -bleed_pt, -bleed_pt, cw + 2.0 * bleed_pt, ch + 2.0 * bleed_pt, ox, oy));
             }
             s.push_str(&format!("/L{} Do\nQ\n", p.label_id));
         }
+        // Cutting marks are vector strokes on top of the artwork, on the paper only.
+        let page_marks: Vec<&MarkIn> = input.marks.iter().filter(|m| m.page == page).collect();
+        if !page_marks.is_empty() {
+            let c = input.mark_rgb;
+            s.push_str(&format!("q\n{:.4} {:.4} {:.4} RG\n{:.5} w\n", c[0], c[1], c[2], input.mark_width_mm * k));
+            for m in page_marks {
+                s.push_str(&format!("{:.5} {:.5} m {:.5} {:.5} l S\n", m.x1 * k, sheet_h - m.y1 * k, m.x2 * k, sheet_h - m.y2 * k));
+            }
+            s.push_str("Q\n");
+        }
+        if input.clip_mm.is_some() { s.push_str("Q\n"); }
         let content_id = dest.add_object(Stream::new(dictionary! {}, s.into_bytes()));
         let page_id = dest.add_object(dictionary! {
             "Type" => "Page",
@@ -161,6 +197,20 @@ pub fn compose(input: &ComposeInput, out: &Path) -> Result<ExportReport, PdfErro
             "MediaBox" => reals(&[0.0, 0.0, sheet_w, sheet_h]),
             "Resources" => resources_id,
             "Contents" => content_id,
+        });
+        kids.push(Object::Reference(page_id));
+    }
+    if let Some(lines) = &input.summary {
+        let (regular, bold) = (
+            dest.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding" }),
+            dest.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica-Bold", "Encoding" => "WinAnsiEncoding" }),
+        );
+        let res = dest.add_object(dictionary! { "Font" => dictionary! { "F1" => regular, "F2" => bold } });
+        let content_id = dest.add_object(Stream::new(dictionary! {}, summary_content(lines, sheet_w, sheet_h)));
+        let page_id = dest.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => reals(&[0.0, 0.0, sheet_w, sheet_h]),
+            "Resources" => res, "Contents" => content_id,
         });
         kids.push(Object::Reference(page_id));
     }
@@ -188,6 +238,41 @@ pub fn compose(input: &ComposeInput, out: &Path) -> Result<ExportReport, PdfErro
     }
 }
 
+fn pdf_string(text: &str) -> Vec<u8> {
+    let mut out = vec![b'('];
+    for c in text.chars() {
+        let b = if (c as u32) < 256 && c != '\u{7f}' && (c as u32) >= 32 { c as u32 as u8 } else { b'?' };
+        if matches!(b, b'(' | b')' | b'\\') { out.push(b'\\'); }
+        out.push(b);
+    }
+    out.push(b')');
+    out
+}
+
+fn summary_content(lines: &[String], sheet_w: f64, sheet_h: f64) -> Vec<u8> {
+    let k = PT_PER_MM;
+    let (left, mut y) = (15.0 * k, sheet_h - 20.0 * k);
+    let leading = 5.6 * k;
+    let max_lines = ((y - 12.0 * k) / leading) as usize;
+    let _ = sheet_w;
+    let mut out: Vec<u8> = vec![];
+    for (i, line) in lines.iter().enumerate() {
+        if i >= max_lines {
+            out.extend(format!("BT /F1 9 Tf {left:.2} {y:.2} Td ").into_bytes());
+            out.extend(pdf_string("…"));
+            out.extend(b" Tj ET\n");
+            break;
+        }
+        let (font, size) = if i == 0 { ("F2", 16) } else if line.starts_with('#') { ("F2", 11) } else { ("F1", 10) };
+        let text = line.trim_start_matches('#').trim_start();
+        out.extend(format!("BT /{font} {size} Tf {left:.2} {y:.2} Td ").into_bytes());
+        out.extend(pdf_string(text));
+        out.extend(b" Tj ET\n");
+        y -= if i == 0 { leading * 1.8 } else { leading };
+    }
+    out
+}
+
 fn count_images(doc: &Document) -> usize {
     doc.objects.values().filter(|o| match o {
         Object::Stream(s) => s.dict.get(b"Subtype").ok().and_then(|v| v.as_name().ok()) == Some(b"Image"),
@@ -204,9 +289,11 @@ pub fn verify_export(path: &Path, input: &ComposeInput) -> Result<Vec<String>, P
     let fail = |m: String| Err(PdfError::Verification(m));
     let doc = Document::load(path).map_err(|e| PdfError::Verification(format!("cannot reopen output: {e}")))?;
     let pages: Vec<ObjectId> = doc.get_pages().values().copied().collect();
-    if pages.len() as u32 != input.pages {
-        return fail(format!("expected {} pages, found {}", input.pages, pages.len()));
+    let want_pages = input.pages as usize + input.summary.is_some() as usize;
+    if pages.len() != want_pages {
+        return fail(format!("expected {} pages, found {}", want_pages, pages.len()));
     }
+    let bleed = input.bleed_mm.max(0.0);
 
     // Source artwork sizes, read independently from the original files.
     let mut art_mm: BTreeMap<u32, (f64, f64)> = BTreeMap::new();
@@ -223,6 +310,7 @@ pub fn verify_export(path: &Path, input: &ComposeInput) -> Result<Vec<String>, P
     }
 
     let mut drawn_total = 0usize;
+    let mut marks_total = 0usize;
     for (pi, page_id) in pages.iter().enumerate() {
         let g = page_geometry(&doc, *page_id, &mut vec![])?;
         let (w, h) = g.visible_mm();
@@ -231,6 +319,7 @@ pub fn verify_export(path: &Path, input: &ComposeInput) -> Result<Vec<String>, P
             return fail(format!("page {} is {:.3}×{:.3} mm, expected {:.3}×{:.3} mm", pi + 1, w, h, input.sheet_w_mm, input.sheet_h_mm));
         }
         let page_h_pt = input.sheet_h_mm * PT_PER_MM;
+        let is_summary = pi as u32 >= input.pages;
 
         let xobjs: Dictionary = match inherited(&doc, *page_id, b"Resources") {
             Some(Object::Dictionary(r)) => match r.get(b"XObject") {
@@ -242,12 +331,55 @@ pub fn verify_export(path: &Path, input: &ComposeInput) -> Result<Vec<String>, P
         };
         let content = doc.get_and_decode_page_content(*page_id).map_err(|e| PdfError::Verification(e.to_string()))?;
 
+        // The page-wide clip must come first and stay in force until the last operator.
+        if let (Some([cx, cy, cw, ch]), false) = (input.clip_mm, is_summary) {
+            let ops = &content.operations;
+            let nums = |i: usize| -> Vec<f64> { ops.get(i).map(|o| o.operands.iter().filter_map(|v| num(&doc, v)).collect()).unwrap_or_default() };
+            let op = |i: usize| ops.get(i).map(|o| o.operator.as_str()).unwrap_or("");
+            let r = nums(1);
+            let want = [cx * PT_PER_MM, page_h_pt - (cy + ch) * PT_PER_MM, cw * PT_PER_MM, ch * PT_PER_MM];
+            let rect_ok = r.len() == 4 && r.iter().zip(want).all(|(a, b)| (a - b).abs() <= TOL_MM * PT_PER_MM);
+            if !(op(0) == "q" && op(1) == "re" && rect_ok && op(2) == "W" && op(3) == "n" && op(ops.len().saturating_sub(1)) == "Q") {
+                return fail(format!("page {} is not clipped to the printable area", pi + 1));
+            }
+            let mut depth = 0i32;
+            for (i, o) in ops.iter().enumerate() {
+                match o.operator.as_str() { "q" => depth += 1, "Q" => depth -= 1, _ => {} }
+                if depth <= 0 && i + 1 < ops.len() { return fail(format!("page {}: something is drawn outside the printable-area clip", pi + 1)); }
+            }
+        }
+
         // (label id, left, top, width, height) in mm, top-left origin
         let mut found: Vec<(u32, f64, f64, f64, f64)> = vec![];
         let mut stack: Vec<Mat> = vec![];
         let mut ctm = IDENT;
+        // stroked line segments (mm, top-left origin) and the stroke width in effect (mm)
+        let mut strokes: Vec<(f64, f64, f64, f64)> = vec![];
+        let mut pending: Vec<(f64, f64, f64, f64)> = vec![];
+        let mut cur: Option<(f64, f64)> = None;
+        let mut line_w = 1.0;
+        let mut widths: Vec<f64> = vec![];
+        let to_mm = |ctm: &Mat, x: f64, y: f64| -> (f64, f64) {
+            let (px, py) = (ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]);
+            (px * MM_PER_PT, (page_h_pt - py) * MM_PER_PT)
+        };
         for op in &content.operations {
+            if is_summary && op.operator == "Do" { return fail("the summary page must not draw label artwork".into()); }
             match op.operator.as_str() {
+                "w" => { if let Some(v) = op.operands.first().and_then(|o| num(&doc, o)) { line_w = v * (ctm[0].hypot(ctm[1])); } }
+                "m" => {
+                    let v: Vec<f64> = op.operands.iter().filter_map(|o| num(&doc, o)).collect();
+                    if v.len() == 2 { cur = Some(to_mm(&ctm, v[0], v[1])); }
+                }
+                "l" => {
+                    let v: Vec<f64> = op.operands.iter().filter_map(|o| num(&doc, o)).collect();
+                    if let (Some(a), 2) = (cur, v.len()) {
+                        let b = to_mm(&ctm, v[0], v[1]);
+                        pending.push((a.0, a.1, b.0, b.1));
+                        cur = Some(b);
+                    }
+                }
+                "S" => { widths.push(line_w * MM_PER_PT); strokes.append(&mut pending); cur = None; }
                 "q" => stack.push(ctm),
                 "Q" => ctm = stack.pop().unwrap_or(IDENT),
                 "cm" => {
@@ -283,6 +415,29 @@ pub fn verify_export(path: &Path, input: &ComposeInput) -> Result<Vec<String>, P
             }
         }
 
+        if is_summary { continue; }
+
+        // Cutting marks: every planned mark is drawn where planned, with the planned width.
+        let planned: Vec<&MarkIn> = input.marks.iter().filter(|m| m.page as usize == pi).collect();
+        if planned.len() != strokes.len() {
+            return fail(format!("page {} draws {} cutting marks, expected {}", pi + 1, strokes.len(), planned.len()));
+        }
+        let mut used = vec![false; strokes.len()];
+        for m in &planned {
+            let near = |a: f64, b: f64| (a - b).abs() <= TOL_MM;
+            let hit = strokes.iter().enumerate().position(|(i, s)| !used[i] && (
+                (near(s.0, m.x1) && near(s.1, m.y1) && near(s.2, m.x2) && near(s.3, m.y2))
+                || (near(s.0, m.x2) && near(s.1, m.y2) && near(s.2, m.x1) && near(s.3, m.y1))));
+            match hit {
+                Some(i) => used[i] = true,
+                None => return fail(format!("page {}: cutting mark ({:.2},{:.2})-({:.2},{:.2}) was not drawn there", pi + 1, m.x1, m.y1, m.x2, m.y2)),
+            }
+        }
+        if !planned.is_empty() && widths.iter().any(|w| (w - input.mark_width_mm).abs() > 0.005) {
+            return fail(format!("page {}: cutting marks are not {:.3} mm thick", pi + 1, input.mark_width_mm));
+        }
+        marks_total += strokes.len();
+
         let expected: Vec<&PlacementIn> = input.placements.iter().filter(|p| p.page as usize == pi).collect();
         if expected.len() != found.len() {
             return fail(format!("page {} draws {} labels, expected {}", pi + 1, found.len(), expected.len()));
@@ -296,7 +451,7 @@ pub fn verify_export(path: &Path, input: &ComposeInput) -> Result<Vec<String>, P
             let hit = found.iter().enumerate().position(|(i, f)| {
                 !taken[i] && f.0 == e.label_id
                     && ((f.1 + f.3 / 2.0) - ecx).abs() <= TOL_MM && ((f.2 + f.4 / 2.0) - ecy).abs() <= TOL_MM
-                    && (f.3 - aw).abs() <= TOL_MM && (f.4 - ah).abs() <= TOL_MM
+                    && (f.3 - (aw + 2.0 * bleed)).abs() <= TOL_MM && (f.4 - (ah + 2.0 * bleed)).abs() <= TOL_MM
             });
             match hit {
                 Some(i) => taken[i] = true,
@@ -311,10 +466,17 @@ pub fn verify_export(path: &Path, input: &ComposeInput) -> Result<Vec<String>, P
     if out_images > src_images {
         return fail("the output contains more raster images than the source labels; artwork may have been rasterised".into());
     }
-    Ok(vec![
-        format!("{} page(s) of {:.1}×{:.1} mm, unrotated, 100% scale", pages.len(), input.sheet_w_mm, input.sheet_h_mm),
+    let mut checks = vec![
+        format!("{} sheet(s) of {:.1}×{:.1} mm, unrotated, 100% scale", input.pages, input.sheet_w_mm, input.sheet_h_mm),
         format!("{drawn_total} label(s) found at their exact planned position and size (±{TOL_MM} mm)"),
         "artwork content streams are byte-identical to the source PDFs (vector data preserved)".into(),
         format!("no rasterisation: {out_images} embedded image(s) in output vs {src_images} in sources"),
-    ])
+    ];
+    if marks_total > 0 { checks.push(format!("{marks_total} cutting mark(s) drawn at their planned positions, {:.2} mm thick", input.mark_width_mm)); }
+    if bleed > 0.0 { checks.push(format!("{bleed} mm bleed: artwork clip box extends {bleed} mm beyond each trim edge")); }
+    if let Some([x, y, w, h]) = input.clip_mm {
+        checks.push(format!("nothing is printed in the margins: every sheet is clipped to the printable area ({x:.1}, {y:.1}) – ({:.1}, {:.1}) mm", x + w, y + h));
+    }
+    if input.summary.is_some() { checks.push("summary page appended after the last sheet".into()); }
+    Ok(checks)
 }

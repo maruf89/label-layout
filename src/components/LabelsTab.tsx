@@ -1,29 +1,17 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { open } from '@tauri-apps/plugin-dialog'
-import { getCurrentWebview } from '@tauri-apps/api/webview'
-import { thumbnail } from '../lib/thumbs'
+import { useFileDrop } from '../lib/filedrop'
+import { describeWhitespace } from '../lib/whitespace'
 import { colorFor, effH, effW, fmt, useStore, type Label } from '../store'
+import LibraryPicker from './LibraryPicker'
+import Thumb from './Thumb'
 import { Button, NumField } from './ui'
-
-function Thumb({ path, color }: { path: string; color: string }) {
-  const [src, setSrc] = useState<string | null>(null)
-  const [failed, setFailed] = useState(false)
-  useEffect(() => {
-    let alive = true
-    setSrc(null); setFailed(false)
-    thumbnail(path, 240).then((u) => alive && setSrc(u)).catch(() => alive && setFailed(true))
-    return () => { alive = false }
-  }, [path])
-  return (
-    <div className="flex h-14 w-20 items-center justify-center overflow-hidden rounded border bg-white" style={{ borderColor: color }}>
-      {src ? <img src={src} alt="" className="max-h-full max-w-full object-contain" draggable={false} />
-        : <span className="text-[10px] text-slate-400">{failed ? 'no preview' : '…'}</span>}
-    </div>
-  )
-}
+import { WhitespaceDialog } from './WhitespaceEditor'
 
 function Row({ l }: { l: Label }) {
-  const { updateLabel, removeLabel, replacePath } = useStore()
+  const { updateLabel, removeLabel, replacePath, saveLabelToLibrary } = useStore()
+  const inLibrary = useStore((s) => !!l.libraryId && s.library.some((i) => i.id === l.libraryId))
+  const [wsOpen, setWsOpen] = useState(false)
   const overridden = l.overrideW !== null || l.overrideH !== null
   const replace = async () => {
     const f = await open({ multiple: false, filters: [{ name: 'PDF', extensions: ['pdf'] }] })
@@ -50,6 +38,11 @@ function Row({ l }: { l: Label }) {
       </td>
       <td className="py-2 pr-3"><NumField className="w-20" integer min={0} max={100000} value={l.quantity} onChange={(n) => updateLabel(l.id, { quantity: n })} /></td>
       <td className="py-2 pr-3">
+        {l.required ? (
+          <NumField className="w-20" integer min={0} max={100000} value={l.maxExtra} onChange={(n) => updateLabel(l.id, { maxExtra: n })} />
+        ) : <span className="text-xs text-slate-400">= quantity</span>}
+      </td>
+      <td className="py-2 pr-3">
         <select
           className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm"
           value={l.required ? 'req' : 'opt'}
@@ -61,12 +54,27 @@ function Row({ l }: { l: Label }) {
         </select>
       </td>
       <td className="py-2 pr-3">
+        <button onClick={() => setWsOpen(true)} title="Blank space inside the label's edge; it may overlap the paper margin"
+          className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-600 hover:bg-slate-50">
+          {describeWhitespace(l.whitespace)}
+        </button>
+        {wsOpen && (
+          <WhitespaceDialog title={`White space · ${l.name}`} path={l.path} artW={l.detectedW} artH={l.detectedH} cellW={effW(l)} cellH={effH(l)}
+            initial={l.whitespace} onCancel={() => setWsOpen(false)}
+            onSave={(whitespace) => { updateLabel(l.id, { whitespace }); setWsOpen(false) }} />
+        )}
+      </td>
+      <td className="py-2 pr-3">
         <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-slate-600">
           <input type="checkbox" checked={l.canRotate} onChange={(e) => updateLabel(l.id, { canRotate: e.target.checked })} className="h-4 w-4 accent-indigo-600" />
           {l.canRotate ? 'Can rotate' : 'Locked'}
         </label>
       </td>
       <td className="whitespace-nowrap py-2 pr-4 text-right">
+        <Button variant="ghost" onClick={() => void saveLabelToLibrary(l.id)}
+          title={inLibrary ? 'Write this label\'s name, size, quantity and white space back to its library entry' : 'Keep this label in the library for other jobs'}>
+          {inLibrary ? 'Update library' : 'Save to library'}
+        </Button>
         <Button variant="ghost" onClick={replace}>Replace</Button>
         <Button variant="danger" onClick={() => removeLabel(l.id)} title="Remove">✕</Button>
       </td>
@@ -77,19 +85,9 @@ function Row({ l }: { l: Label }) {
 export default function LabelsTab() {
   const { labels, addPaths, busy } = useStore()
   const [dragging, setDragging] = useState(false)
+  const [picking, setPicking] = useState(false)
 
-  useEffect(() => {
-    let un: (() => void) | undefined
-    try {
-      void getCurrentWebview().onDragDropEvent((e) => {
-        const p = e.payload
-        if (p.type === 'enter' || p.type === 'over') setDragging(true)
-        else if (p.type === 'drop') { setDragging(false); void addPaths(p.paths) }
-        else setDragging(false)
-      }).then((u) => { un = u })
-    } catch { /* not running inside Tauri */ }
-    return () => un?.()
-  }, [addPaths])
+  useFileDrop(addPaths, setDragging)
 
   const pick = async () => {
     const f = await open({ multiple: true, filters: [{ name: 'PDF labels', extensions: ['pdf'] }] })
@@ -98,7 +96,8 @@ export default function LabelsTab() {
   }
 
   const total = labels.reduce((n, l) => n + (l.required ? l.quantity : 0), 0)
-  const extra = labels.reduce((n, l) => n + (l.required ? 0 : l.quantity), 0)
+  const extra = labels.reduce((n, l) => n + (l.required ? l.maxExtra : l.quantity), 0)
+  const fill = useStore((s) => s.settings.fillLeftover)
 
   return (
     <div className="relative mx-auto flex h-full max-w-6xl flex-col gap-4 p-6">
@@ -110,6 +109,8 @@ export default function LabelsTab() {
           <div className="text-5xl">🏷️</div>
           <div className="mt-3 text-lg font-semibold text-slate-800">Drop your label PDFs here</div>
           <div className="mt-1 text-sm text-slate-500">or click to choose files · one PDF per label · sizes are read automatically</div>
+          <span role="button" onClick={(e) => { e.stopPropagation(); setPicking(true) }}
+            className="mt-4 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50">or add from your library</span>
           {busy === 'import' && <div className="mt-3 text-sm text-indigo-600">Reading PDFs…</div>}
         </button>
       ) : (
@@ -117,9 +118,12 @@ export default function LabelsTab() {
           <div className="flex items-center justify-between">
             <div className="text-sm text-slate-600">
               <b className="text-slate-900">{labels.length}</b> label type{labels.length === 1 ? '' : 's'} · <b className="text-slate-900">{total}</b> required
-              {extra > 0 && <> · up to <b className="text-slate-900">{extra}</b> optional fillers</>}
+              {extra > 0 && <> · up to <b className="text-slate-900">{extra}</b> extra copies for leftover space{!fill && ' (off in Settings)'}</>}
             </div>
-            <Button onClick={pick} disabled={busy === 'import'}>＋ Add PDFs</Button>
+            <div className="flex gap-2">
+              <Button onClick={() => setPicking(true)}>From library…</Button>
+              <Button onClick={pick} disabled={busy === 'import'}>＋ Add PDFs</Button>
+            </div>
           </div>
           <div className={`flex-1 overflow-auto rounded-xl border bg-white shadow-sm transition ${dragging ? 'border-indigo-500 ring-2 ring-indigo-200' : 'border-slate-200'}`}>
             <table className="w-full text-left">
@@ -129,7 +133,9 @@ export default function LabelsTab() {
                   <th className="py-2 pr-3 font-medium">Label</th>
                   <th className="py-2 pr-3 font-medium">Size</th>
                   <th className="py-2 pr-3 font-medium">Quantity</th>
+                  <th className="py-2 pr-3 font-medium" title="Required labels: extra copies allowed in leftover space. Optional fillers: their quantity is the cap.">Up to extra</th>
                   <th className="py-2 pr-3 font-medium">Use as</th>
+                  <th className="py-2 pr-3 font-medium" title="Blank space inside the label's edge, which may overlap the paper margin">White space</th>
                   <th className="py-2 pr-3 font-medium">Rotation</th>
                   <th></th>
                 </tr>
@@ -140,6 +146,7 @@ export default function LabelsTab() {
           <p className="text-xs text-slate-500">Drop more PDFs anywhere on this tab. Sizes come from each PDF's own page box (rotation and UserUnit included).</p>
         </>
       )}
+      {picking && <LibraryPicker onClose={() => setPicking(false)} />}
     </div>
   )
 }

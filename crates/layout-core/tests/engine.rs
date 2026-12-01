@@ -2,7 +2,7 @@ use layout_core::*;
 use std::collections::HashSet;
 
 fn label(id: u32, w: f64, h: f64, qty: u32) -> LabelSpec {
-    LabelSpec { id, width: w, height: h, quantity: qty, can_rotate: true, required: true }
+    LabelSpec { id, width: w, height: h, quantity: qty, can_rotate: true, required: true, max_extra: 0, whitespace: Margins::default() }
 }
 
 fn settings() -> Settings { Settings::default() }
@@ -122,7 +122,7 @@ fn random_jobs_never_overlap_or_overflow() {
         let n = 1 + (rnd() * 6.0) as u32;
         let labels: Vec<LabelSpec> = (0..n).map(|i| LabelSpec {
             id: i, width: 12.0 + rnd() * 120.0, height: 12.0 + rnd() * 120.0,
-            quantity: 1 + (rnd() * 25.0) as u32, can_rotate: rnd() > 0.3, required: true,
+            quantity: 1 + (rnd() * 25.0) as u32, can_rotate: rnd() > 0.3, required: true, max_extra: 0, whitespace: Margins::default(),
         }).collect();
         let mut s = settings();
         s.spacing_x = rnd() * 4.0;
@@ -155,7 +155,7 @@ fn spacing_and_min_distance_are_respected() {
 fn optional_fillers_never_displace_required_or_add_pages() {
     let labels = [
         label(1, 100.0, 100.0, 5),
-        LabelSpec { id: 2, width: 40.0, height: 30.0, quantity: 500, can_rotate: true, required: false },
+        LabelSpec { id: 2, width: 40.0, height: 30.0, quantity: 500, can_rotate: true, required: false, max_extra: 0, whitespace: Margins::default() },
     ];
     let s = settings();
     let l = optimize(&labels, &s).unwrap();
@@ -188,7 +188,9 @@ fn practical_cutting_prefers_guillotine_layouts_on_ties() {
     s.prefer_practical_cutting = true;
     let labels = [label(1, 60.0, 40.0, 12)];
     let l = optimize(&labels, &s).unwrap();
-    assert!(l.strategy.starts_with("Shelf"), "got {}", l.strategy);
+    // Whatever strategy wins, the sheet must really be cuttable edge to edge.
+    assert!(layout_core::cuts::is_guillotine(&l.placements, &s), "got {}", l.strategy);
+    assert!(l.candidates.iter().find(|c| c.chosen).unwrap().guillotine);
 }
 
 #[test]
@@ -223,4 +225,14 @@ fn zero_printable_area_is_an_error() {
     let mut s = settings();
     s.sheet.margins = Margins::uniform(110.0);
     assert!(optimize(&[label(1, 10.0, 10.0, 1)], &s).is_err());
+}
+
+#[test]
+fn the_candidate_marked_chosen_is_the_strategy_used() {
+    let labels = vec![label(1, 60.0, 40.0, 10), label(2, 40.0, 30.0, 12)];
+    let layout = optimize(&labels, &settings()).unwrap();
+    assert_valid(&layout, &labels, &settings());
+    let chosen: Vec<&str> = layout.candidates.iter().filter(|c| c.chosen).map(|c| c.name.as_str()).collect();
+    assert_eq!(chosen.len(), 1);
+    assert!(chosen[0] == layout.strategy || chosen[0].starts_with("Randomised search"), "{chosen:?} vs {}", layout.strategy);
 }

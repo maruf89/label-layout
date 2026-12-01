@@ -78,7 +78,7 @@ fn multipage_pdfs_warn_and_bad_files_error() {
 }
 
 fn a4_input(labels: Vec<ComposeLabel>, placements: Vec<PlacementIn>, pages: u32) -> ComposeInput {
-    ComposeInput { sheet_w_mm: 210.0, sheet_h_mm: 297.0, pages, labels, placements }
+    ComposeInput { sheet_w_mm: 210.0, sheet_h_mm: 297.0, pages, labels, placements, ..Default::default() }
 }
 
 fn label(id: u32, path: PathBuf, w: f64, h: f64) -> ComposeLabel {
@@ -182,14 +182,21 @@ fn size_override_centres_and_clips_without_scaling() {
     assert!(text.contains("re W n"), "expected a clip to the cell:\n{text}");
 }
 
+/// False (test skipped) without poppler; with `CI` set a missing tool fails the test instead.
+fn have_pdftoppm() -> bool {
+    let ok = Command::new("pdftoppm").arg("-v").output().is_ok();
+    if !ok {
+        assert!(std::env::var_os("CI").is_none(), "pdftoppm is required in CI: the render tests must not be skipped");
+        eprintln!("pdftoppm not available; skipping render test");
+    }
+    ok
+}
+
 /// Ground truth for orientation: render the exported PDF and look at pixels.
 /// Skipped automatically when pdftoppm (poppler) is not installed.
 #[test]
 fn rendered_orientation_is_correct() {
-    if Command::new("pdftoppm").arg("-v").output().is_err() {
-        eprintln!("pdftoppm not available; skipping render test");
-        return;
-    }
+    if !have_pdftoppm() { return; }
     let dpi = 100.0;
     let px = |mm: f64| (mm / 25.4 * dpi) as usize;
     let mut labels = vec![];
@@ -234,4 +241,154 @@ fn rendered_orientation_is_correct() {
             assert!(!is_red(pixel(px(ox), px(oy))), "unexpected marker at ({ox},{oy}) for {p:?}");
         }
     }
+}
+
+// ---- round 2: cutting marks, bleed, summary page -------------------------------------------
+
+fn marked_input(path: PathBuf, bleed: f64) -> ComposeInput {
+    let mut input = a4_input(
+        vec![label(1, path, 60.0, 40.0)],
+        vec![PlacementIn { label_id: 1, page: 0, x: 20.0, y: 20.0, w: 60.0, h: 40.0, rotated: false }],
+        1,
+    );
+    input.bleed_mm = bleed;
+    input.mark_width_mm = 0.2;
+    input.mark_rgb = [1.0, 0.0, 0.0];
+    // crop marks around the trim rectangle (20,20)-(80,60): offset 1 + bleed, length 3
+    let (o0, o1) = (1.0 + bleed, 4.0 + bleed);
+    for (cx, dx) in [(20.0, -1.0), (80.0, 1.0)] {
+        for (cy, dy) in [(20.0, -1.0), (60.0, 1.0)] {
+            input.marks.push(MarkIn { page: 0, x1: cx + dx * o0, y1: cy, x2: cx + dx * o1, y2: cy });
+            input.marks.push(MarkIn { page: 0, x1: cx, y1: cy + dy * o0, x2: cx, y2: cy + dy * o1 });
+        }
+    }
+    input
+}
+
+#[test]
+fn cutting_marks_are_drawn_and_verified_from_the_written_file() {
+    let a = write(&SampleSpec::new("A", 60.0, 40.0, (0.9, 0.3, 0.3)), "marks.pdf");
+    let input = marked_input(a, 0.0);
+    let out = tmp("marks-out.pdf");
+    let report = compose(&input, &out).unwrap();
+    assert!(report.checks.iter().any(|c| c.contains("8 cutting mark")), "{:?}", report.checks);
+    // The same file no longer verifies if the plan says a mark belongs elsewhere or is missing.
+    let mut moved = input.clone();
+    moved.marks[0].x1 += 1.0;
+    assert!(verify_export(&out, &moved).is_err());
+    let mut fewer = input.clone();
+    fewer.marks.pop();
+    assert!(verify_export(&out, &fewer).is_err());
+    let mut thicker = input.clone();
+    thicker.mark_width_mm = 0.5;
+    assert!(verify_export(&out, &thicker).is_err());
+    assert!(verify_export(&out, &input).is_ok());
+}
+
+#[test]
+fn marks_render_where_planned_and_not_over_the_artwork() {
+    if !have_pdftoppm() { return; }
+    let mut spec = SampleSpec::new("A", 60.0, 40.0, (1.0, 1.0, 1.0));
+    spec.marker = false;
+    let a = write(&spec, "marks-render.pdf");
+    let input = marked_input(a, 0.0);
+    let out = tmp("marks-render-out.pdf");
+    compose(&input, &out).unwrap();
+    let base = tmp("marks-render");
+    assert!(Command::new("pdftoppm").args(["-r", "200", "-singlefile"]).arg(&out).arg(&base).status().unwrap().success());
+    let ppm = std::fs::read(base.with_extension("ppm")).unwrap();
+    let mut it = ppm.splitn(4, |b| b.is_ascii_whitespace());
+    it.next();
+    let width: usize = String::from_utf8_lossy(it.next().unwrap()).parse().unwrap();
+    it.next();
+    let rest = it.next().unwrap();
+    let data = &rest[rest.iter().position(|b| b.is_ascii_whitespace()).unwrap() + 1..];
+    let px = |mm: f64| (mm / 25.4 * 200.0).round() as usize;
+    let red = |x: f64, y: f64| { let o = (px(y) * width + px(x)) * 3; data[o] > 200 && data[o + 1] < 80 && data[o + 2] < 80 };
+    // middle of the left tick on the top edge (x 16..19, y 20) and of the tick above the top-left corner
+    assert!(red(17.5, 20.0));
+    assert!(red(20.0, 17.5));
+    // ...but no mark inside the trim area and none in the gap diagonal to a corner
+    assert!(!red(30.0, 30.0));
+    assert!(!red(17.5, 17.5));
+}
+
+#[test]
+fn bleed_extends_the_artwork_clip_box_without_moving_the_trim() {
+    let a = write(&SampleSpec::new("A", 60.0, 40.0, (0.9, 0.3, 0.3)), "bleed.pdf");
+    let input = marked_input(a, 3.0);
+    let out = tmp("bleed-out.pdf");
+    let report = compose(&input, &out).unwrap();
+    assert!(report.checks.iter().any(|c| c.contains("3 mm bleed")), "{:?}", report.checks);
+    let doc = Document::load(&out).unwrap();
+    let form = doc.objects.values().filter_map(|o| o.as_stream().ok())
+        .find(|s| s.dict.get(b"Subtype").ok().and_then(|v| v.as_name().ok()) == Some(b"Form")).unwrap();
+    let bbox: Vec<f64> = form.dict.get(b"BBox").unwrap().as_array().unwrap().iter().map(|o| o.as_float().unwrap() as f64).collect();
+    let pt = |mm: f64| mm * 72.0 / 25.4;
+    near((bbox[2] - bbox[0]) / pt(1.0), 66.0);
+    near((bbox[3] - bbox[1]) / pt(1.0), 46.0);
+    // a bleed that the plan does not know about fails verification
+    let mut other = input.clone();
+    other.bleed_mm = 0.0;
+    assert!(verify_export(&out, &other).is_err());
+}
+
+#[test]
+fn summary_page_is_appended_and_carries_no_artwork() {
+    let a = write(&SampleSpec::new("A", 60.0, 40.0, (0.9, 0.3, 0.3)), "sum.pdf");
+    let mut input = marked_input(a, 0.0);
+    input.marks.clear();
+    input.summary = Some(vec!["Layout summary (äöü)".into(), "# Sheet 1".into(), "Label A (x) \\ 3".into()]);
+    let out = tmp("sum-out.pdf");
+    let report = compose(&input, &out).unwrap();
+    assert!(report.checks.iter().any(|c| c.contains("summary page")));
+    let doc = Document::load(&out).unwrap();
+    assert_eq!(doc.get_pages().len(), 2);
+    let text = doc.extract_text(&[2]).unwrap();
+    assert!(text.contains("Sheet 1"), "{text:?}");
+    assert_eq!(report.pages, 1, "the summary is not counted as a sheet");
+}
+
+#[test]
+fn label_outlines_are_drawn_on_the_trim_edges_and_verified() {
+    let a = write(&SampleSpec::new("A", 60.0, 40.0, (0.9, 0.3, 0.3)), "outline.pdf");
+    let mut input = marked_input(a, 0.0);
+    input.marks.clear();
+    for (x1, y1, x2, y2) in [(20.0, 20.0, 80.0, 20.0), (20.0, 60.0, 80.0, 60.0), (20.0, 20.0, 20.0, 60.0), (80.0, 20.0, 80.0, 60.0)] {
+        input.marks.push(MarkIn { page: 0, x1, y1, x2, y2 });
+    }
+    let out = tmp("outline-out.pdf");
+    let report = compose(&input, &out).unwrap();
+    assert!(report.checks.iter().any(|c| c.contains("4 cutting mark")), "{:?}", report.checks);
+}
+
+#[test]
+fn hiding_ink_in_the_margins_clips_every_sheet_and_is_verified() {
+    let a = write(&SampleSpec::new("A", 60.0, 40.0, (0.9, 0.3, 0.3)), "clip.pdf");
+    let mut input = marked_input(a, 0.0);
+    input.clip_mm = Some([25.0, 25.0, 160.0, 247.0]);
+    let out = tmp("clip-out.pdf");
+    let report = compose(&input, &out).unwrap();
+    assert!(report.checks.iter().any(|c| c.contains("nothing is printed in the margins")), "{:?}", report.checks);
+    // read the clip back from the written file
+    let doc = lopdf::Document::load(&out).unwrap();
+    let page = *doc.get_pages().values().next().unwrap();
+    let ops = doc.get_and_decode_page_content(page).unwrap().operations;
+    assert_eq!(ops[0].operator, "q");
+    assert_eq!(ops[1].operator, "re");
+    let r: Vec<f64> = ops[1].operands.iter().map(|o| o.as_float().map(|f| f as f64).or_else(|_| o.as_i64().map(|i| i as f64)).unwrap()).collect();
+    let pt = 72.0 / 25.4;
+    for (got, want) in r.iter().zip([25.0 * pt, (297.0 - 272.0) * pt, 160.0 * pt, 247.0 * pt]) { assert!((got - want).abs() < 0.01, "{r:?}"); }
+    assert_eq!((ops[2].operator.as_str(), ops[3].operator.as_str()), ("W", "n"));
+    assert_eq!(ops.last().unwrap().operator, "Q");
+    // the verifier notices a clip that does not match the request
+    let mut other = input.clone();
+    other.clip_mm = Some([10.0, 10.0, 100.0, 100.0]);
+    assert!(pdf_tools::verify_export(&out, &other).is_err());
+    // and a file without the clip
+    let mut plain = input.clone();
+    plain.clip_mm = None;
+    let out2 = tmp("clip-none.pdf");
+    compose(&plain, &out2).unwrap();
+    assert!(pdf_tools::verify_export(&out2, &input).is_err());
 }

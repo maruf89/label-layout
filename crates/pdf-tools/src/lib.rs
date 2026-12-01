@@ -6,7 +6,7 @@ pub mod compose;
 pub mod geometry;
 pub mod testutil;
 
-pub use compose::{compose, verify_export, ComposeInput, ComposeLabel, ExportReport, PlacementIn};
+pub use compose::{compose, verify_export, ComposeInput, ComposeLabel, ExportReport, MarkIn, PlacementIn};
 pub use geometry::{inspect_file, PageGeometry, PdfInfo};
 
 pub const MM_PER_PT: f64 = 25.4 / 72.0;

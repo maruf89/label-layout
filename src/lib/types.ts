@@ -13,6 +13,22 @@ export interface Sheet {
 
 export type Effort = 'fast' | 'balanced' | 'thorough'
 
+export type CutMode = 'none' | 'separators' | 'cropMarks' | 'fullLines'
+
+export interface CutSettings {
+  mode: CutMode
+  thickness: number
+  color: string
+  markLength: number
+  markOffset: number
+  outline: boolean
+  hideInMargins: boolean
+}
+
+export interface Rect { x: number; y: number; w: number; h: number }
+/** A straight cutting mark on one sheet. */
+export interface Mark { page: number; x1: number; y1: number; x2: number; y2: number }
+
 export interface Settings {
   sheet: Sheet
   spacingX: number
@@ -23,6 +39,10 @@ export interface Settings {
   preferPracticalCutting: boolean
   preferGrouping: boolean
   allowMixedPages: boolean
+  cut: CutSettings
+  bleed: number
+  fillLeftover: boolean
+  autoFill: boolean
 }
 
 export interface LabelSpec {
@@ -32,8 +52,11 @@ export interface LabelSpec {
   quantity: number
   canRotate: boolean
   required: boolean
+  maxExtra: number
+  /** Blank space inside the trim per side (label orientation); may overlap the paper margin. */
+  whitespace: Margins
 }
-export interface LabelInput extends LabelSpec { path: string | null }
+export interface LabelInput extends LabelSpec { path: string | null; name: string | null }
 
 export interface Placement {
   labelId: number
@@ -67,6 +90,12 @@ export interface Stats {
 }
 export interface CandidateSummary { name: string; pages: number; rotations: number; guillotine: boolean; chosen: boolean }
 export interface Layout {
+  marks: Mark[]
+  usable: Rect
+  /** How far a label's white space may reach into the margin on each side. */
+  overhangLimit?: Margins
+  gapX: number
+  gapY: number
   pages: number
   placements: Placement[]
   unplaced: { labelId: number; copy: number; reason: string }[]
@@ -93,12 +122,98 @@ export interface ExportRequest {
   pages: number
   placements: Placement[]
   outputPath: string
+  includeSummary: boolean
 }
+
+export interface Violation { kind: string; page: number; detail: string }
+export interface Analysis { violations: Violation[]; marks: Mark[]; stats: Stats; pages: number }
+
+export interface ProjectLabel {
+  id: number
+  path: string
+  name: string
+  detectedW: number
+  detectedH: number
+  overrideW: number | null
+  overrideH: number | null
+  quantity: number
+  canRotate: boolean
+  required: boolean
+  maxExtra: number
+  whitespace?: Margins
+  libraryId?: string | null
+}
+export interface ProjectFile {
+  format: string
+  version: number
+  labels: ProjectLabel[]
+  settings: Settings
+  layout: Layout | null
+}
+export interface SaveResult { paths: [number, string][]; copied: number }
+export interface LoadResult { project: ProjectFile; warnings: string[] }
 export interface ExportReport {
   path: string
   pages: number
   placements: number
   bytes: number
   checks: string[]
+  warnings: string[]
+}
+
+/** A label kept in the library: the PDF plus the details used when it is added to a job. */
+export interface LibraryEntry {
+  id: string
+  name: string
+  file: string
+  detectedW: number
+  detectedH: number
+  pageCount: number
+  boxSource: string
+  warnings: string[]
+  overrideW: number | null
+  overrideH: number | null
+  quantity: number
+  canRotate: boolean
+  required: boolean
+  maxExtra: number
+  whitespace: Margins
+  tags: string[]
+  notes: string
+  addedAt: number
+}
+export interface LibraryItem extends LibraryEntry { path: string; missing: boolean }
+export interface LibraryList { items: LibraryItem[]; warnings: string[] }
+export interface AddReport { added: LibraryItem[]; skipped: string[] }
+
+/** Ranges of acceptable label sizes plus the blank border the artwork will keep. */
+export interface TemplateRequest {
+  minW: number
+  maxW: number
+  minH: number
+  maxH: number
+  whitespace: Margins
+  /** Locked width / height of the label; null/absent = free. */
+  ratio?: number | null
+}
+export interface TemplateOption {
+  cols: number
+  rows: number
+  perSheet: number
+  /** Printed turned 90° clockwise on the sheet. */
+  rotated: boolean
+  /** Label size in its own orientation, mm. */
+  width: number
+  height: number
+  paperUtilization: number
+  printableUtilization: number
+  /** How far the outer labels reach into each margin (page orientation), mm. */
+  marginUse: Margins
+  placements: Placement[]
+}
+export interface TemplateReport {
+  options: TemplateOption[]
+  plainBestCount: number
+  plainBestUtilization: number
   warnings: string[]
 }

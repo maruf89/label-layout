@@ -20,12 +20,14 @@ fn v(kind: &'static str, page: u32, detail: String) -> Violation {
 
 pub fn validate(placements: &[Placement], labels: &[LabelSpec], settings: &Settings) -> Vec<Violation> {
     let mut out = vec![];
-    let usable = settings.sheet.usable();
+    let usable = settings.usable();
     let (gx, gy) = (settings.gap_x(), settings.gap_y());
     let by_id: HashMap<u32, &LabelSpec> = labels.iter().map(|l| (l.id, l)).collect();
     let mut counts: HashMap<u32, u32> = HashMap::new();
 
     for p in placements {
+        // How far this label may reach into the margin (its own white space, never more).
+        let mut ov = Margins::default();
         // Dimensions are preserved (never scaled), rotation only swaps them.
         match by_id.get(&p.label_id) {
             None => out.push(v("unknown-label", p.page, format!("placement references unknown label {}", p.label_id))),
@@ -38,18 +40,27 @@ pub fn validate(placements: &[Placement], labels: &[LabelSpec], settings: &Setti
                 if p.rotated && !(l.can_rotate && settings.allow_rotation) {
                     out.push(v("rotation-forbidden", p.page, format!("label {} is rotated but rotation is not allowed", p.label_id)));
                 }
+                ov = settings.overhang(&l.whitespace, p.rotated);
                 *counts.entry(p.label_id).or_default() += 1;
             }
         }
-        if p.x < usable.x - EPS || p.y < usable.y - EPS || p.x + p.w > usable.right() + EPS || p.y + p.h > usable.bottom() + EPS {
+        if p.x < usable.x - ov.left - EPS || p.y < usable.y - ov.top - EPS
+            || p.x + p.w > usable.right() + ov.right + EPS || p.y + p.h > usable.bottom() + ov.bottom + EPS
+        {
             out.push(v("out-of-bounds", p.page, format!(
                 "label {} copy {} at ({:.3},{:.3}) {:.3}×{:.3} leaves the usable area", p.label_id, p.copy, p.x, p.y, p.w, p.h)));
         }
     }
     for l in labels {
         let n = counts.get(&l.id).copied().unwrap_or(0);
-        if n > l.quantity {
-            out.push(v("too-many", 0, format!("label {} placed {} times but quantity is {}", l.id, n, l.quantity)));
+        let allowed = match (l.required, settings.fill_leftover) {
+            (true, true) => l.quantity + l.max_extra,
+            (true, false) => l.quantity,
+            (false, true) => l.quantity,
+            (false, false) => 0,
+        };
+        if n > allowed {
+            out.push(v("too-many", 0, format!("label {} placed {} times but at most {} are allowed", l.id, n, allowed)));
         }
     }
 
@@ -68,6 +79,29 @@ pub fn validate(placements: &[Placement], labels: &[LabelSpec], settings: &Setti
                     out.push(v("spacing", page, format!(
                         "label {}#{} and {}#{} are closer than the required spacing", a.label_id, a.copy, b.label_id, b.copy)));
                 }
+            }
+        }
+    }
+
+    // Cutting marks: on the paper, and never touching any label's artwork.
+    let bleed = settings.bleed_mm();
+    let t = settings.cut.thickness.max(0.0);
+    let crop = settings.cut.mode == CutMode::CropMarks;
+    let marks = crate::cuts::marks(placements, settings);
+    for m in &marks {
+        let r = crate::cuts::mark_rect(m, t);
+        if r.x < -EPS || r.y < -EPS || r.right() > settings.sheet.width + EPS || r.bottom() > settings.sheet.height + EPS {
+            out.push(v("mark-off-sheet", m.page, format!("a cutting mark at ({:.2},{:.2}) leaves the paper", m.x1, m.y1)));
+            continue;
+        }
+        for p in placements.iter().filter(|p| p.page == m.page) {
+            // Crop marks must also stay out of the bleed; lines in gaps only avoid the trim.
+            let g = if crop { bleed } else { 0.0 };
+            let cell = Rect { x: p.x - g, y: p.y - g, w: p.w + 2.0 * g, h: p.h + 2.0 * g };
+            if r.x < cell.right() - EPS && r.right() > cell.x + EPS && r.y < cell.bottom() - EPS && r.bottom() > cell.y + EPS {
+                out.push(v("mark-overlap", m.page, format!(
+                    "a cutting mark at ({:.2},{:.2}) touches label {}#{}", m.x1, m.y1, p.label_id, p.copy)));
+                break;
             }
         }
     }

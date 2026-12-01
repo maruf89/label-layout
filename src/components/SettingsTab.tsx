@@ -1,4 +1,5 @@
-import type { Margins, Settings } from '../lib/types'
+import { useEffect, useState } from 'react'
+import type { CutMode, Margins, Settings } from '../lib/types'
 import { useStore } from '../store'
 import { Button, NumField, Row, Section, Segmented, Toggle } from './ui'
 
@@ -27,6 +28,44 @@ function MarginGrid({ value, onChange }: { value: Margins; onChange: (m: Margins
   )
 }
 
+function Presets() {
+  const { presets, refreshPresets, savePreset, loadPreset, deletePreset } = useStore()
+  const [chosen, setChosen] = useState('')
+  const [name, setName] = useState('')
+  useEffect(() => { void refreshPresets() }, [refreshPresets])
+  useEffect(() => { if (chosen && !presets.includes(chosen)) setChosen('') }, [presets, chosen])
+  return (
+    <Section title="Presets" hint="Save the current settings under a name and reuse them in any project.">
+      <div className="flex flex-wrap items-center gap-2">
+        <select value={chosen} onChange={(e) => setChosen(e.target.value)} className="min-w-[200px] rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm">
+          <option value="">{presets.length ? 'Choose a preset…' : 'No presets saved yet'}</option>
+          {presets.map((p) => <option key={p}>{p}</option>)}
+        </select>
+        <Button onClick={() => void loadPreset(chosen)} disabled={!chosen}>Load</Button>
+        <Button variant="danger" onClick={() => void deletePreset(chosen)} disabled={!chosen} title="Delete preset">✕</Button>
+        <div className="mx-2 h-5 w-px bg-slate-200" />
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Preset name"
+          onKeyDown={(e) => { if (e.key === 'Enter' && name.trim()) { void savePreset(name); setName('') } }}
+          className="w-44 rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
+        <Button onClick={() => { void savePreset(name); setName('') }} disabled={!name.trim()}>Save current settings</Button>
+      </div>
+    </Section>
+  )
+}
+
+const CUT_MODES: { value: CutMode; label: string }[] = [
+  { value: 'none', label: 'None' },
+  { value: 'separators', label: 'Separators' },
+  { value: 'cropMarks', label: 'Crop marks' },
+  { value: 'fullLines', label: 'Full cut lines' },
+]
+const CUT_HINT: Record<CutMode, string> = {
+  none: 'No marks are printed.',
+  separators: 'A thin line in the middle of the gap between neighbouring labels.',
+  cropMarks: 'Four small ticks around each label, outside its edge (and bleed). Needs wider gaps and margins; they grow automatically.',
+  fullLines: 'Straight lines from edge to edge of the sheet, through the gaps. Only possible when the sheet can be cut that way; otherwise separators are used for the rest and you get a warning.',
+}
+
 export default function SettingsTab() {
   const { settings: s, setSettings, resetSettings } = useStore()
   const set = (patch: Partial<Settings>) => setSettings((cur) => ({ ...cur, ...patch }))
@@ -51,6 +90,8 @@ export default function SettingsTab() {
         <h2 className="text-lg font-semibold text-slate-900">Settings</h2>
         <Button onClick={resetSettings}>Restore defaults</Button>
       </div>
+
+      <Presets />
 
       <div className="grid gap-5 lg:grid-cols-2">
         <Section title="Paper">
@@ -92,6 +133,52 @@ export default function SettingsTab() {
           <Row label="Minimum distance (both axes)"><NumField className="w-28" value={s.minDistance} min={0} unit="mm" onChange={(n) => set({ minDistance: n })} /></Row>
         </Section>
 
+        <Section title="Bleed" hint="Extra artwork beyond the trim line. Applies to every label.">
+          <Row label="Bleed"><NumField className="w-28" value={s.bleed} min={0} max={20} unit="mm" onChange={(n) => set({ bleed: n })} /></Row>
+          <p className="text-xs text-slate-500">
+            Each label's cell grows by the bleed on every side, so spacing and margins grow with it. Artwork that extends past the trim line in the source PDF is kept, not clipped. Labels keep their exact size; cut marks sit on the trim line.
+          </p>
+        </Section>
+
+        <Section title="Cutting">
+          <Segmented value={s.cut.mode} onChange={(mode) => set({ cut: { ...s.cut, mode } })} options={CUT_MODES} />
+          <p className="text-xs text-slate-500">{CUT_HINT[s.cut.mode]}</p>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={s.cut.outline} onChange={(e) => set({ cut: { ...s.cut, outline: e.target.checked } })} />
+            Draw a border around every label
+          </label>
+          {s.cut.outline && <p className="text-xs text-slate-500">Drawn on each label's edge, even when labels touch. Half of the line lies over the artwork, so use it for cutting guidance, not final artwork.</p>}
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={s.cut.hideInMargins} onChange={(e) => set({ cut: { ...s.cut, hideInMargins: e.target.checked } })} />
+            Hide cut lines in the margins
+          </label>
+          {s.cut.hideInMargins && <p className="text-xs text-slate-500">Anything drawn outside the page margins{s.sheet.respectPrinterArea ? ' (including the printer\'s non-printable area)' : ''} is left out, so the printer has no reason to shrink the page. Lines are cut off at the margin edge.</p>}
+          {(s.cut.mode !== 'none' || s.cut.outline) && (
+            <>
+              <Row label="Line thickness"><NumField className="w-28" value={s.cut.thickness} min={0.05} max={2} unit="mm" onChange={(n) => set({ cut: { ...s.cut, thickness: n } })} /></Row>
+              <Row label="Line colour">
+                <input type="color" value={s.cut.color} onChange={(e) => set({ cut: { ...s.cut, color: e.target.value } })} className="h-8 w-14 cursor-pointer rounded border border-slate-300 bg-white p-0.5" />
+              </Row>
+            </>
+          )}
+          {s.cut.mode === 'cropMarks' && (
+            <>
+              <Row label="Mark length"><NumField className="w-28" value={s.cut.markLength} min={0.5} max={20} unit="mm" onChange={(n) => set({ cut: { ...s.cut, markLength: n } })} /></Row>
+              <Row label="Offset from label"><NumField className="w-28" value={s.cut.markOffset} min={0} max={20} unit="mm" onChange={(n) => set({ cut: { ...s.cut, markOffset: n } })} /></Row>
+              <p className="text-xs text-slate-500">
+                Labels need at least {+(2 * s.bleed + s.cut.markOffset + s.cut.markLength).toFixed(2)} mm between them, and {+(s.bleed + s.cut.markOffset + s.cut.markLength).toFixed(2)} mm to the paper edge.
+              </p>
+            </>
+          )}
+        </Section>
+
+        <Section title="Filling leftover space" hint="Extra copies placed in space that would otherwise stay empty. They never push a required label to another sheet.">
+          <Toggle checked={s.fillLeftover} onChange={(b) => set({ fillLeftover: b })} label="Fill leftover space"
+            hint="Uses optional labels and the 'extra copies' set per label on the Labels tab." />
+          <Toggle checked={s.autoFill} disabled={!s.fillLeftover} onChange={(b) => set({ autoFill: b })} label="Pick the best-fitting fillers automatically"
+            hint="Off: fillers are used in list order. On: the optimizer chooses whichever eligible labels fill the most area." />
+        </Section>
+
         <Section title="Optimization">
           <Row label="Effort">
             <Segmented value={s.effort} onChange={(effort) => set({ effort })}
@@ -104,7 +191,6 @@ export default function SettingsTab() {
         </Section>
       </div>
 
-      <p className="text-xs text-slate-500">Cutting marks, bleed, saved presets and project files arrive in the next phase.</p>
     </div>
   )
 }

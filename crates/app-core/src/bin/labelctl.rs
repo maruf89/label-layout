@@ -3,9 +3,10 @@
 //!   labelctl inspect a.pdf b.pdf
 //!   labelctl pack out.pdf a.pdf:30 b.pdf:15 [--paper A4] [--landscape] [--margin 5]
 //!            [--gap 2] [--effort fast|balanced|thorough] [--no-rotate]
+//!            [--marks none|separators|crop|full] [--bleed MM] [--summary]
 
 use app_core::{export, inspect, ExportRequest, LabelInput};
-use layout_core::{paper_preset, Effort, LabelSpec, Margins, Settings};
+use layout_core::{paper_preset, CutMode, Effort, LabelSpec, Margins, Settings};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -24,7 +25,7 @@ fn main() {
             if let Err(e) = pack(&args[1..]) { eprintln!("error: {e}"); std::process::exit(1); }
         }
         _ => {
-            eprintln!("usage:\n  labelctl inspect FILE...\n  labelctl pack OUT.pdf FILE[:QTY]... [--paper A4] [--landscape] [--margin MM] [--gap MM] [--effort fast|balanced|thorough] [--no-rotate]");
+            eprintln!("usage:\n  labelctl inspect FILE...\n  labelctl pack OUT.pdf FILE[:QTY]... [--paper A4] [--landscape] [--margin MM] [--gap MM] [--effort fast|balanced|thorough] [--no-rotate] [--marks none|separators|crop|full] [--bleed MM] [--summary]");
             std::process::exit(2);
         }
     }
@@ -35,6 +36,7 @@ fn pack(args: &[String]) -> Result<(), String> {
     let mut s = Settings::default();
     let (mut paper, mut landscape) = ("A4".to_string(), false);
     let mut files: Vec<(String, u32)> = vec![];
+    let mut summary = false;
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         let mut val = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value"));
@@ -45,6 +47,12 @@ fn pack(args: &[String]) -> Result<(), String> {
             "--gap" => { let g: f64 = val("--gap")?.parse().map_err(|_| "bad gap")?; s.spacing_x = g; s.spacing_y = g; }
             "--effort" => s.effort = match val("--effort")?.as_str() { "fast" => Effort::Fast, "thorough" => Effort::Thorough, _ => Effort::Balanced },
             "--no-rotate" => s.allow_rotation = false,
+            "--bleed" => s.bleed = val("--bleed")?.parse().map_err(|_| "bad bleed")?,
+            "--marks" => s.cut.mode = match val("--marks")?.as_str() {
+                "separators" => CutMode::Separators, "crop" => CutMode::CropMarks, "full" => CutMode::FullLines, "none" => CutMode::None,
+                _ => return Err("--marks must be none, separators, crop or full".into()),
+            },
+            "--summary" => summary = true,
             f => {
                 let (path, qty) = match f.rsplit_once(':') { Some((p, q)) if q.parse::<u32>().is_ok() => (p, q.parse().unwrap()), _ => (f, 1) };
                 files.push((path.to_string(), qty));
@@ -60,8 +68,9 @@ fn pack(args: &[String]) -> Result<(), String> {
         let info = r.info.as_ref().ok_or_else(|| format!("{}: {}", r.name, r.error.clone().unwrap_or_default()))?;
         for w in &info.warnings { eprintln!("warning: {}: {w}", r.name); }
         labels.push(LabelInput {
-            spec: LabelSpec { id: i as u32, width: info.width_mm, height: info.height_mm, quantity: *qty, can_rotate: true, required: true },
+            spec: LabelSpec { id: i as u32, width: info.width_mm, height: info.height_mm, quantity: *qty, can_rotate: true, required: true, max_extra: 0, whitespace: Margins::default() },
             path: Some(r.path.clone()),
+            name: Some(r.name.clone()),
         });
     }
 
@@ -77,7 +86,7 @@ fn pack(args: &[String]) -> Result<(), String> {
         let counts: Vec<String> = p.counts.iter().map(|c| format!("{}×{}", infos[c.label_id as usize].name, c.required + c.extra)).collect();
         println!("  page {}: {:.1}% used  [{}]", p.page + 1, p.utilization, counts.join(", "));
     }
-    let report = export(&ExportRequest { labels, settings: s, pages: layout.pages, placements: layout.placements, output_path: out })?;
+    let report = export(&ExportRequest { labels, settings: s, pages: layout.pages, placements: layout.placements, output_path: out, include_summary: summary })?;
     println!("\nwrote {} ({} bytes)", report.path, report.bytes);
     for c in report.checks { println!("  ✓ {c}"); }
     Ok(())

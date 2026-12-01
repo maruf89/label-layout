@@ -1,7 +1,9 @@
 import { create } from 'zustand'
 import { api, errorText } from './lib/api'
 import { forgetThumbnail } from './lib/thumbs'
-import type { ExportReport, LabelInput, Layout, Settings } from './lib/types'
+import type { ExportReport, LabelInput, Layout, LibraryEntry, LibraryItem, Margins, Placement, ProjectFile, Settings, TemplateRequest } from './lib/types'
+import { defaultSettings, withDefaults } from './lib/settings'
+import { noMargins } from './lib/whitespace'
 
 export interface Label {
   id: number
@@ -14,6 +16,12 @@ export interface Label {
   quantity: number
   canRotate: boolean
   required: boolean
+  /** Required labels: extra copies that may be used to fill leftover space. */
+  maxExtra: number
+  /** Blank space inside the trim per side (label orientation); may overlap the paper margin. */
+  whitespace: Margins
+  /** Library entry this label was taken from or saved to. */
+  libraryId: string | null
   pageCount: number
   boxSource: string
   warnings: string[]
@@ -22,25 +30,9 @@ export interface Label {
 export const effW = (l: Label) => l.overrideW ?? l.detectedW
 export const effH = (l: Label) => l.overrideH ?? l.detectedH
 
-export const defaultSettings: Settings = {
-  sheet: {
-    width: 210,
-    height: 297,
-    margins: { top: 5, right: 5, bottom: 5, left: 5 },
-    printerMargins: { top: 4, right: 4, bottom: 4, left: 4 },
-    respectPrinterArea: false,
-  },
-  spacingX: 2,
-  spacingY: 2,
-  minDistance: 0,
-  allowRotation: true,
-  effort: 'balanced',
-  preferPracticalCutting: true,
-  preferGrouping: true,
-  allowMixedPages: true,
-}
+export { defaultSettings, withDefaults }
 
-export type Tab = 'labels' | 'settings' | 'preview'
+export type Tab = 'labels' | 'library' | 'template' | 'settings' | 'preview'
 export type Notice = { kind: 'error' | 'info'; text: string } | null
 
 export const toInput = (l: Label): LabelInput => ({
@@ -50,11 +42,17 @@ export const toInput = (l: Label): LabelInput => ({
   quantity: l.quantity,
   canRotate: l.canRotate,
   required: l.required,
+  maxExtra: l.maxExtra,
+  whitespace: l.whitespace,
   path: l.path,
+  name: l.name,
 })
 
 /** Everything that changes the computed layout. */
 const signature = (labels: Label[], settings: Settings) => JSON.stringify([labels.map(toInput), settings])
+
+export const pKey = (p: Pick<Placement, 'labelId' | 'copy'>) => `${p.labelId}-${p.copy}`
+const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p
 
 interface State {
   tab: Tab
@@ -63,9 +61,22 @@ interface State {
   layout: Layout | null
   layoutSig: string | null
   page: number
-  busy: 'optimize' | 'export' | 'import' | null
+  busy: 'optimize' | 'export' | 'import' | 'project' | null
   notice: Notice
   nextId: number
+  /** Placements the user fixed by hand; "re-optimize the rest" keeps them where they are. */
+  pinned: string[]
+  projectPath: string | null
+  copyFiles: boolean
+  presets: string[]
+  /** Undo / redo of hand edits to the current layout. */
+  past: Snapshot[]
+  future: Snapshot[]
+  library: LibraryItem[]
+  libraryLoaded: boolean
+  /** Inputs of the template maker (kept while you switch tabs). */
+  template: TemplateRequest
+  setTemplate: (patch: Partial<TemplateRequest>) => void
 
   setTab: (t: Tab) => void
   setPage: (p: number) => void
@@ -77,8 +88,49 @@ interface State {
   setSettings: (fn: (s: Settings) => Settings) => void
   resetSettings: () => void
   optimize: () => Promise<void>
-  exportPdf: (outputPath: string) => Promise<ExportReport | null>
+  exportPdf: (outputPath: string, includeSummary: boolean) => Promise<ExportReport | null>
+
+  /** Applies hand-made changes if (and only if) the result is valid. */
+  editPlacements: (next: Placement[], pin: string[], coalesce?: string) => Promise<boolean>
+  undo: () => void
+  redo: () => void
+  togglePin: (key: string) => void
+  reoptimizeRest: () => Promise<void>
+
+  saveProject: (path: string, copyFiles: boolean) => Promise<void>
+  openProject: (path: string) => Promise<void>
+  newProject: () => void
+
+  refreshPresets: () => Promise<void>
+  savePreset: (name: string) => Promise<void>
+  loadPreset: (name: string) => Promise<void>
+  deletePreset: (name: string) => Promise<void>
+
+  refreshLibrary: () => Promise<void>
+  libraryAdd: (paths: string[]) => Promise<LibraryItem[]>
+  libraryUpdate: (id: string, patch: Partial<LibraryEntry>) => void
+  libraryRemove: (ids: string[]) => Promise<void>
+  libraryReplace: (id: string, path: string) => Promise<void>
+  libraryBulkTags: (ids: string[], add: string[], remove: string[]) => Promise<void>
+  addFromLibrary: (ids: string[]) => void
+  /** Saves a job label to the library, or writes its details back to the entry it came from. */
+  saveLabelToLibrary: (labelId: number) => Promise<void>
 }
+
+/** A restorable state of the layout (for undo / redo). */
+export interface Snapshot { layout: Layout; pinned: string[]; layoutSig: string | null }
+const HISTORY_LIMIT = 100
+const lastEdit = { tag: '', at: 0 }
+/** Paths whose PDFs are currently being read by addPaths. */
+const importing = new Set<string>()
+const pendingLibrary = new Map<string, ReturnType<typeof setTimeout>>()
+
+const labelFromLibrary = (it: LibraryItem, id: number): Label => ({
+  id, path: it.path, name: it.name, detectedW: it.detectedW, detectedH: it.detectedH,
+  overrideW: it.overrideW, overrideH: it.overrideH, quantity: it.quantity, canRotate: it.canRotate,
+  required: it.required, maxExtra: it.maxExtra, whitespace: it.whitespace, libraryId: it.id,
+  pageCount: it.pageCount, boxSource: it.boxSource, warnings: it.warnings,
+})
 
 export const useStore = create<State>((set, get) => ({
   tab: 'labels',
@@ -90,6 +142,16 @@ export const useStore = create<State>((set, get) => ({
   busy: null,
   notice: null,
   nextId: 1,
+  pinned: [],
+  projectPath: null,
+  copyFiles: false,
+  presets: [],
+  past: [],
+  future: [],
+  library: [],
+  libraryLoaded: false,
+  template: { minW: 40, maxW: 100, minH: 30, maxH: 100, whitespace: { top: 2, right: 2, bottom: 2, left: 2 } },
+  setTemplate: (patch) => set((s) => ({ template: { ...s.template, ...patch } })),
 
   setTab: (tab) => set({ tab }),
   setPage: (page) => set({ page }),
@@ -97,23 +159,29 @@ export const useStore = create<State>((set, get) => ({
 
   addPaths: async (paths) => {
     const known = new Set(get().labels.map((l) => l.path))
-    const pdfs = paths.filter((p) => /\.pdf$/i.test(p) && !known.has(p))
+    // Skip files already in the job *and* files another call is still reading: a file dropped
+    // twice in quick succession (or reported by two drop listeners) must become one label.
+    const pdfs = [...new Set(paths)].filter((p) => /\.pdf$/i.test(p) && !known.has(p) && !importing.has(p))
     if (pdfs.length === 0) {
       if (paths.length > 0) set({ notice: { kind: 'info', text: 'Only new PDF files can be added.' } })
       return
     }
+    pdfs.forEach((p) => importing.add(p))
     set({ busy: 'import', notice: null })
     try {
       const results = await api.inspect(pdfs)
       const errors: string[] = []
+      // Read the state again: it may have changed while the PDFs were being inspected.
       let nextId = get().nextId
+      const have = new Set(get().labels.map((l) => l.path))
       const added: Label[] = []
       for (const r of results) {
         if (!r.info) { errors.push(`${r.name}: ${r.error}`); continue }
+        if (have.has(r.path)) continue
         added.push({
           id: nextId++, path: r.path, name: r.name,
           detectedW: r.info.widthMm, detectedH: r.info.heightMm, overrideW: null, overrideH: null,
-          quantity: 1, canRotate: true, required: true,
+          quantity: 1, canRotate: true, required: true, maxExtra: 0, whitespace: noMargins, libraryId: null,
           pageCount: r.info.pageCount, boxSource: r.info.boxSource, warnings: r.info.warnings,
         })
       }
@@ -124,6 +192,7 @@ export const useStore = create<State>((set, get) => ({
     } catch (e) {
       set({ notice: { kind: 'error', text: errorText(e) } })
     } finally {
+      pdfs.forEach((p) => importing.delete(p))
       set({ busy: null })
     }
   },
@@ -158,7 +227,7 @@ export const useStore = create<State>((set, get) => ({
     set({ busy: 'optimize', notice: null })
     try {
       const layout = await api.optimize(labels.map(toInput), settings)
-      set({ layout, layoutSig: signature(labels, settings), page: 0, tab: 'preview' })
+      set({ layout, layoutSig: signature(labels, settings), page: 0, pinned: [], past: [], future: [], tab: 'preview' })
     } catch (e) {
       set({ notice: { kind: 'error', text: errorText(e) } })
     } finally {
@@ -166,12 +235,14 @@ export const useStore = create<State>((set, get) => ({
     }
   },
 
-  exportPdf: async (outputPath) => {
+  exportPdf: async (outputPath, includeSummary) => {
     const { labels, settings, layout } = get()
     if (!layout) return null
     set({ busy: 'export', notice: null })
     try {
-      return await api.exportPdf({ labels: labels.map(toInput), settings, pages: layout.pages, placements: layout.placements, outputPath })
+      return await api.exportPdf({
+        labels: labels.map(toInput), settings, pages: layout.pages, placements: layout.placements, outputPath, includeSummary,
+      })
     } catch (e) {
       set({ notice: { kind: 'error', text: errorText(e) } })
       return null
@@ -179,7 +250,295 @@ export const useStore = create<State>((set, get) => ({
       set({ busy: null })
     }
   },
+
+  editPlacements: async (next, pin, coalesce) => {
+    const { labels, settings, layout, pinned, layoutSig, past } = get()
+    if (!layout) return false
+    try {
+      const a = await api.checkLayout(labels.map(toInput), settings, next)
+      if (a.violations.length > 0) {
+        set({ notice: { kind: 'info', text: `Not moved: ${a.violations[0].detail}` } })
+        return false
+      }
+      // Quick repeats of the same edit (arrow-key nudges) share one undo step.
+      const now = Date.now()
+      const merge = !!coalesce && coalesce === lastEdit.tag && now - lastEdit.at < 800 && past.length > 0
+      lastEdit.tag = coalesce ?? ''
+      lastEdit.at = now
+      set({
+        layout: { ...layout, placements: next, marks: a.marks, stats: a.stats, pages: Math.max(layout.pages, a.pages) },
+        pinned: [...new Set([...pinned, ...pin])],
+        past: merge ? past : [...past, { layout, pinned, layoutSig }].slice(-HISTORY_LIMIT),
+        future: [],
+        notice: null,
+      })
+      return true
+    } catch (e) {
+      set({ notice: { kind: 'error', text: errorText(e) } })
+      return false
+    }
+  },
+
+  undo: () => {
+    const { past, future, layout, pinned, layoutSig, page } = get()
+    const prev = past[past.length - 1]
+    if (!prev || !layout) return
+    lastEdit.tag = ''
+    set({
+      layout: prev.layout, pinned: prev.pinned, layoutSig: prev.layoutSig,
+      past: past.slice(0, -1), future: [...future, { layout, pinned, layoutSig }],
+      page: Math.min(page, Math.max(0, prev.layout.pages - 1)), notice: null,
+    })
+  },
+
+  redo: () => {
+    const { past, future, layout, pinned, layoutSig, page } = get()
+    const next = future[future.length - 1]
+    if (!next || !layout) return
+    lastEdit.tag = ''
+    set({
+      layout: next.layout, pinned: next.pinned, layoutSig: next.layoutSig,
+      past: [...past, { layout, pinned, layoutSig }].slice(-HISTORY_LIMIT), future: future.slice(0, -1),
+      page: Math.min(page, Math.max(0, next.layout.pages - 1)), notice: null,
+    })
+  },
+
+  togglePin: (key) => set((s) => ({ pinned: s.pinned.includes(key) ? s.pinned.filter((k) => k !== key) : [...s.pinned, key] })),
+
+  reoptimizeRest: async () => {
+    const { labels, settings, layout, pinned, page, layoutSig, past } = get()
+    if (!layout) return
+    const fixed = layout.placements.filter((p) => pinned.includes(pKey(p)))
+    set({ busy: 'optimize', notice: null })
+    try {
+      const next = await api.reoptimize(labels.map(toInput), settings, fixed)
+      set({
+        layout: next, layoutSig: signature(labels, settings), page: Math.min(page, Math.max(0, next.pages - 1)),
+        pinned: pinned.filter((k) => next.placements.some((p) => pKey(p) === k)),
+        past: [...past, { layout, pinned, layoutSig }].slice(-HISTORY_LIMIT), future: [],
+      })
+    } catch (e) {
+      set({ notice: { kind: 'error', text: errorText(e) } })
+    } finally {
+      set({ busy: null })
+    }
+  },
+
+  saveProject: async (path, copyFiles) => {
+    const { labels, settings, layout } = get()
+    const project: ProjectFile = {
+      format: '', version: 0, settings, layout,
+      labels: labels.map((l) => ({
+        id: l.id, path: l.path, name: l.name, detectedW: l.detectedW, detectedH: l.detectedH,
+        overrideW: l.overrideW, overrideH: l.overrideH, quantity: l.quantity, canRotate: l.canRotate,
+        required: l.required, maxExtra: l.maxExtra, whitespace: l.whitespace, libraryId: l.libraryId,
+      })),
+    }
+    set({ busy: 'project', notice: null })
+    try {
+      const r = await api.saveProject(path, project, copyFiles)
+      const paths = new Map(r.paths)
+      const moved = labels.map((l) => ({ ...l, path: paths.get(l.id) ?? l.path }))
+      for (const l of labels) if (paths.get(l.id) && paths.get(l.id) !== l.path) forgetThumbnail(l.path)
+      set({
+        labels: moved, projectPath: /\.labellayout$/i.test(path) ? path : `${path}.labellayout`, copyFiles,
+        layoutSig: layout ? signature(moved, settings) : null,
+        notice: { kind: 'info', text: r.copied > 0 ? `Project saved. ${r.copied} PDF(s) copied next to it.` : 'Project saved.' },
+      })
+    } catch (e) {
+      set({ notice: { kind: 'error', text: errorText(e) } })
+    } finally {
+      set({ busy: null })
+    }
+  },
+
+  openProject: async (path) => {
+    set({ busy: 'project', notice: null })
+    try {
+      const { project, warnings } = await api.loadProject(path)
+      const fresh = await api.inspect(project.labels.map((l) => l.path))
+      const labels: Label[] = project.labels.map((pl, i) => {
+        const r = fresh[i]
+        const info = r?.info
+        const l: Label = {
+          id: pl.id, path: pl.path, name: pl.name,
+          detectedW: info?.widthMm ?? pl.detectedW, detectedH: info?.heightMm ?? pl.detectedH,
+          overrideW: pl.overrideW, overrideH: pl.overrideH, quantity: pl.quantity, canRotate: pl.canRotate,
+          required: pl.required, maxExtra: pl.maxExtra ?? 0,
+          whitespace: pl.whitespace ?? noMargins, libraryId: pl.libraryId ?? null,
+          pageCount: info?.pageCount ?? 1, boxSource: info?.boxSource ?? 'MediaBox', warnings: info?.warnings ?? [],
+        }
+        return l
+      })
+      const settings = withDefaults(project.settings)
+      // The saved layout is compared with the *stored* label sizes: if a PDF changed on disk the
+      // fresh sizes make it stale and Optimize is required again.
+      const stored = project.labels.map((pl): Label => ({
+        ...labels.find((l) => l.id === pl.id)!, detectedW: pl.detectedW, detectedH: pl.detectedH,
+      }))
+      for (const l of labels) forgetThumbnail(l.path)
+      set({
+        labels, settings, nextId: Math.max(0, ...labels.map((l) => l.id)) + 1,
+        layout: project.layout, layoutSig: project.layout ? signature(stored, settings) : null,
+        pinned: [], past: [], future: [], page: 0, projectPath: path, copyFiles: false,
+        tab: project.layout ? 'preview' : 'labels',
+        notice: warnings.length || fresh.some((r) => r.error)
+          ? { kind: 'error', text: [...warnings, ...fresh.filter((r) => r.error).map((r) => `${r.name}: ${r.error}`)].join('\n') }
+          : null,
+      })
+    } catch (e) {
+      set({ notice: { kind: 'error', text: errorText(e) } })
+    } finally {
+      set({ busy: null })
+    }
+  },
+
+  newProject: () => set({
+    labels: [], settings: defaultSettings, layout: null, layoutSig: null, pinned: [], past: [], future: [], page: 0,
+    projectPath: null, copyFiles: false, nextId: 1, tab: 'labels', notice: null,
+  }),
+
+  refreshPresets: async () => {
+    try { set({ presets: await api.listPresets() }) } catch { /* not running in Tauri */ }
+  },
+  savePreset: async (name) => {
+    try {
+      const saved = await api.savePreset(name, get().settings)
+      set({ notice: { kind: 'info', text: `Preset "${saved}" saved.` } })
+      await get().refreshPresets()
+    } catch (e) { set({ notice: { kind: 'error', text: errorText(e) } }) }
+  },
+  loadPreset: async (name) => {
+    try {
+      set({ settings: withDefaults(await api.loadPreset(name)), notice: { kind: 'info', text: `Preset "${name}" loaded.` } })
+    } catch (e) { set({ notice: { kind: 'error', text: errorText(e) } }) }
+  },
+  deletePreset: async (name) => {
+    try { await api.deletePreset(name); await get().refreshPresets() }
+    catch (e) { set({ notice: { kind: 'error', text: errorText(e) } }) }
+  },
+
+  refreshLibrary: async () => {
+    try {
+      const l = await api.libraryList()
+      set({ library: l.items, libraryLoaded: true, notice: l.warnings.length ? { kind: 'error', text: l.warnings.join('\n') } : get().notice })
+    } catch { /* not running in Tauri */ }
+  },
+
+  libraryAdd: async (paths) => {
+    const pdfs = paths.filter((p) => /\.pdf$/i.test(p))
+    if (pdfs.length === 0) {
+      if (paths.length > 0) set({ notice: { kind: 'info', text: 'Only PDF files can be added to the library.' } })
+      return []
+    }
+    set({ busy: 'import', notice: null })
+    try {
+      const r = await api.libraryAdd(pdfs)
+      set((s) => ({
+        library: [...s.library, ...r.added],
+        notice: r.skipped.length ? { kind: r.added.length ? 'info' : 'error', text: r.skipped.join('\n') }
+          : { kind: 'info', text: `${r.added.length} label${r.added.length === 1 ? '' : 's'} added to the library.` },
+      }))
+      return r.added
+    } catch (e) {
+      set({ notice: { kind: 'error', text: errorText(e) } })
+      return []
+    } finally {
+      set({ busy: null })
+    }
+  },
+
+  // Edits show immediately; they are written to disk shortly after the last change.
+  libraryUpdate: (id, patch) => {
+    set((s) => ({ library: s.library.map((it) => (it.id === id ? { ...it, ...patch } : it)) }))
+    clearTimeout(pendingLibrary.get(id))
+    pendingLibrary.set(id, setTimeout(async () => {
+      pendingLibrary.delete(id)
+      const cur = get().library.find((it) => it.id === id)
+      if (!cur) return
+      try {
+        const saved = await api.libraryUpdate(cur)
+        if (!pendingLibrary.has(id)) set((s) => ({ library: s.library.map((it) => (it.id === id ? saved : it)) }))
+      } catch (e) {
+        set({ notice: { kind: 'error', text: errorText(e) } })
+      }
+    }, 500))
+  },
+
+  libraryRemove: async (ids) => {
+    // Job labels use the library's own copy of the PDF, so deleting it would break their export.
+    const inUse = get().labels.filter((l) => l.libraryId && ids.includes(l.libraryId))
+    if (inUse.length > 0) {
+      set({ notice: { kind: 'error', text: `Still used by the current job: ${inUse.map((l) => l.name).join(', ')}. Remove ${inUse.length === 1 ? 'it' : 'them'} from the job first.` } })
+      return
+    }
+    try {
+      for (const id of ids) { clearTimeout(pendingLibrary.get(id)); pendingLibrary.delete(id) }
+      await api.libraryRemove(ids)
+      for (const it of get().library.filter((i) => ids.includes(i.id))) forgetThumbnail(it.path)
+      set((s) => ({ library: s.library.filter((it) => !ids.includes(it.id)) }))
+    } catch (e) { set({ notice: { kind: 'error', text: errorText(e) } }) }
+  },
+
+  libraryReplace: async (id, path) => {
+    try {
+      const saved = await api.libraryReplace(id, path)
+      forgetThumbnail(saved.path)
+      set((s) => ({
+        library: s.library.map((it) => (it.id === id ? saved : it)),
+        // Job labels read the same file: take the new size so the layout goes stale instead of cropping silently.
+        labels: s.labels.map((l) => (l.libraryId === id
+          ? { ...l, detectedW: saved.detectedW, detectedH: saved.detectedH, pageCount: saved.pageCount, boxSource: saved.boxSource, warnings: saved.warnings }
+          : l)),
+      }))
+    } catch (e) { set({ notice: { kind: 'error', text: errorText(e) } }) }
+  },
+
+  libraryBulkTags: async (ids, add, remove) => {
+    try {
+      const changed = new Map((await api.libraryBulkTags(ids, add, remove)).map((it) => [it.id, it]))
+      set((s) => ({ library: s.library.map((it) => changed.get(it.id) ?? it) }))
+    } catch (e) { set({ notice: { kind: 'error', text: errorText(e) } }) }
+  },
+
+  addFromLibrary: (ids) => {
+    const items = get().library.filter((it) => ids.includes(it.id) && !it.missing)
+    if (items.length === 0) return
+    let nextId = get().nextId
+    const added = items.map((it) => labelFromLibrary(it, nextId++))
+    set((s) => ({
+      labels: [...s.labels, ...added], nextId,
+      notice: { kind: 'info', text: `${added.length} label${added.length === 1 ? '' : 's'} added from the library.` },
+    }))
+  },
+
+  saveLabelToLibrary: async (labelId) => {
+    const l = get().labels.find((x) => x.id === labelId)
+    if (!l) return
+    const meta = (): Partial<LibraryEntry> => ({
+      name: l.name, overrideW: l.overrideW, overrideH: l.overrideH, quantity: l.quantity, canRotate: l.canRotate,
+      required: l.required, maxExtra: l.maxExtra, whitespace: l.whitespace,
+    })
+    try {
+      const linked = l.libraryId ? get().library.find((it) => it.id === l.libraryId) : undefined
+      if (linked) {
+        const saved = await api.libraryUpdate({ ...linked, ...meta() } as LibraryEntry)
+        set((s) => ({ library: s.library.map((it) => (it.id === saved.id ? saved : it)), notice: { kind: 'info', text: `Library entry "${saved.name}" updated.` } }))
+        return
+      }
+      const added = await get().libraryAdd([l.path])
+      if (added.length === 0) return
+      const saved = await api.libraryUpdate({ ...added[0], ...meta() } as LibraryEntry)
+      set((s) => ({
+        library: s.library.map((it) => (it.id === saved.id ? saved : it)),
+        labels: s.labels.map((x) => (x.id === labelId ? { ...x, libraryId: saved.id } : x)),
+        notice: { kind: 'info', text: `"${saved.name}" saved to the library.` },
+      }))
+    } catch (e) { set({ notice: { kind: 'error', text: errorText(e) } }) }
+  },
 }))
+
+export const projectName = (p: string | null) => (p ? baseName(p).replace(/\.labellayout$/i, '') : null)
 
 export const isStale = (s: Pick<State, 'layout' | 'layoutSig' | 'labels' | 'settings'>) =>
   !!s.layout && s.layoutSig !== signature(s.labels, s.settings)

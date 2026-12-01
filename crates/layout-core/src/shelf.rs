@@ -2,7 +2,7 @@
 //! edge-to-edge cuts: first along the rows, then between labels in each row.
 
 use crate::maxrects::{Packer, Placed};
-use crate::model::{Rect, EPS};
+use crate::model::{Margins, Rect, EPS};
 
 struct Shelf {
     y: f64,
@@ -26,7 +26,8 @@ impl Shelves {
 }
 
 impl Packer for Shelves {
-    fn insert(&mut self, w: f64, h: f64, can_rotate: bool) -> Option<Placed> {
+    // Rows stay inside the usable area: white space overlap is left to MaxRects.
+    fn insert(&mut self, w: f64, h: f64, can_rotate: bool, _whitespace: Margins) -> Option<Placed> {
         // (waste, shelf index or None for new shelf, actual w, actual h, rotated)
         let mut best: Option<(f64, Option<usize>, f64, f64, bool)> = None;
         for rotated in [false, true] {

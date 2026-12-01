@@ -4,7 +4,7 @@
 //! and the bin by the same amount, so a placed rectangle is always at least one
 //! gap away from its neighbours, and never overruns the usable area.
 
-use crate::model::{Rect, EPS};
+use crate::model::{Margins, Rect, EPS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Heuristic {
@@ -42,11 +42,16 @@ pub struct Placed {
 }
 
 pub trait Packer: Send {
-    fn insert(&mut self, w: f64, h: f64, can_rotate: bool) -> Option<Placed>;
+    /// `whitespace` is the label's blank space per side (label orientation); packers that can
+    /// use it let the label reach that far into the margin around the usable area.
+    fn insert(&mut self, w: f64, h: f64, can_rotate: bool, whitespace: Margins) -> Option<Placed>;
     /// Area of the largest rectangle that is still free.
     fn largest_free_area(&self) -> f64;
     /// True if cuts can run edge to edge through the whole sheet.
     fn guillotine(&self) -> bool;
+    /// Marks an already-fixed rectangle (bin-local, no gap) as occupied.
+    /// Returns false when the packer cannot represent pre-placed items.
+    fn reserve(&mut self, _r: Rect) -> bool { false }
 }
 
 pub struct MaxRects {
@@ -57,6 +62,10 @@ pub struct MaxRects {
     free: Vec<Rect>,
     used: Vec<Rect>,
     heuristic: Heuristic,
+    /// How far the bin reaches past the usable area on each side (the margin overlap allowed).
+    lim: Margins,
+    usable_w: f64,
+    usable_h: f64,
 }
 
 impl MaxRects {
@@ -64,10 +73,24 @@ impl MaxRects {
     pub fn new(usable_w: f64, usable_h: f64, gx: f64, gy: f64, heuristic: Heuristic) -> Self {
         let bw = usable_w + gx;
         let bh = usable_h + gy;
-        MaxRects { bw, bh, gx, gy, free: vec![Rect { x: 0.0, y: 0.0, w: bw, h: bh }], used: vec![], heuristic }
+        MaxRects {
+            bw, bh, gx, gy, free: vec![Rect { x: 0.0, y: 0.0, w: bw, h: bh }], used: vec![], heuristic,
+            lim: Margins::default(), usable_w, usable_h,
+        }
     }
 
-    fn score(&self, fr: &Rect, x: f64, y: f64, w: f64, h: f64) -> (f64, f64) {
+    /// Lets labels with white space reach up to `lim` (per side) past the usable area.
+    /// Internal coordinates are shifted by the left/top overhang; `insert` and `reserve`
+    /// still speak usable-area coordinates.
+    pub fn with_overhang(mut self, lim: Margins) -> Self {
+        self.lim = lim;
+        self.bw = lim.left + self.usable_w + lim.right + self.gx;
+        self.bh = lim.top + self.usable_h + lim.bottom + self.gy;
+        self.free = vec![Rect { x: 0.0, y: 0.0, w: self.bw, h: self.bh }];
+        self
+    }
+
+    fn score(&self, fr: &Rect, x: f64, y: f64, w: f64, h: f64, edges: (f64, f64, f64, f64)) -> (f64, f64) {
         match self.heuristic {
             Heuristic::BestShortSideFit => {
                 let (a, b) = (fr.w - w, fr.h - h);
@@ -79,15 +102,16 @@ impl MaxRects {
             }
             Heuristic::BestAreaFit => (fr.area() - w * h, (fr.w - w).min(fr.h - h)),
             Heuristic::BottomLeft => (y + h, x),
-            Heuristic::ContactPoint => (-self.contact(x, y, w, h), 0.0),
+            Heuristic::ContactPoint => (-self.contact(x, y, w, h, edges), 0.0),
         }
     }
 
-    fn contact(&self, x: f64, y: f64, w: f64, h: f64) -> f64 {
+    /// `edges` = (left, top, right, bottom) of the area this particular label may use.
+    fn contact(&self, x: f64, y: f64, w: f64, h: f64, edges: (f64, f64, f64, f64)) -> f64 {
         let ov = |a0: f64, a1: f64, b0: f64, b1: f64| (a1.min(b1) - a0.max(b0)).max(0.0);
         let mut s = 0.0;
-        if x < EPS || (x + w - self.bw).abs() < EPS { s += h; }
-        if y < EPS || (y + h - self.bh).abs() < EPS { s += w; }
+        if (x - edges.0).abs() < EPS || (x + w - edges.2).abs() < EPS { s += h; }
+        if (y - edges.1).abs() < EPS || (y + h - edges.3).abs() < EPS { s += w; }
         for u in &self.used {
             if (u.x - (x + w)).abs() < EPS || (u.right() - x).abs() < EPS {
                 s += ov(y, y + h, u.y, u.bottom());
@@ -122,6 +146,17 @@ impl MaxRects {
         true
     }
 
+    fn commit(&mut self, inflated: Rect) {
+        let mut next = Vec::with_capacity(self.free.len() + 4);
+        for fr in &self.free {
+            if !Self::split_free(fr, &inflated, &mut next) { next.push(*fr); }
+        }
+        next.retain(|r| r.w > EPS && r.h > EPS);
+        self.free = next;
+        self.prune();
+        self.used.push(inflated);
+    }
+
     fn prune(&mut self) {
         let n = self.free.len();
         let mut keep = vec![true; n];
@@ -141,35 +176,41 @@ impl MaxRects {
 }
 
 impl Packer for MaxRects {
-    fn insert(&mut self, w: f64, h: f64, can_rotate: bool) -> Option<Placed> {
+    fn insert(&mut self, w: f64, h: f64, can_rotate: bool, whitespace: Margins) -> Option<Placed> {
         // (score, x, y, actual w, actual h, rotated)
         let mut best: Option<((f64, f64), f64, f64, f64, f64, bool)> = None;
+        let lim = self.lim;
         for fr in &self.free {
             for rotated in [false, true] {
                 if rotated && (!can_rotate || (w - h).abs() < EPS) { continue; }
                 let (aw, ah) = if rotated { (h, w) } else { (w, h) };
+                let ws = if rotated { whitespace.rotated_cw() } else { whitespace };
                 let (iw, ih) = (aw + self.gx, ah + self.gy);
-                if fr.w + EPS < iw || fr.h + EPS < ih { continue; }
-                let s = self.score(fr, fr.x, fr.y, iw, ih);
+                // The part of the bin this label may occupy: the usable area plus its own white space.
+                let (min_x, min_y) = (lim.left - ws.left.max(0.0).min(lim.left), lim.top - ws.top.max(0.0).min(lim.top));
+                let max_right = self.bw - self.gx - (lim.right - ws.right.max(0.0).min(lim.right));
+                let max_bottom = self.bh - self.gy - (lim.bottom - ws.bottom.max(0.0).min(lim.bottom));
+                let (x, y) = (fr.x.max(min_x), fr.y.max(min_y));
+                if x + iw > fr.right() + EPS || y + ih > fr.bottom() + EPS { continue; }
+                if x + aw > max_right + EPS || y + ah > max_bottom + EPS { continue; }
+                let room = Rect { x, y, w: fr.right() - x, h: fr.bottom() - y };
+                let s = self.score(&room, x, y, iw, ih, (min_x, min_y, max_right + self.gx, max_bottom + self.gy));
                 // Strictly-better wins; ties keep the earlier (unrotated) candidate.
                 let better = match &best {
                     None => true,
                     Some((bs, ..)) => s.0 < bs.0 - EPS || ((s.0 - bs.0).abs() <= EPS && s.1 < bs.1 - EPS),
                 };
-                if better { best = Some((s, fr.x, fr.y, aw, ah, rotated)); }
+                if better { best = Some((s, x, y, aw, ah, rotated)); }
             }
         }
         let (_, x, y, aw, ah, rotated) = best?;
-        let inflated = Rect { x, y, w: aw + self.gx, h: ah + self.gy };
-        let mut next = Vec::with_capacity(self.free.len() + 4);
-        for fr in &self.free {
-            if !Self::split_free(fr, &inflated, &mut next) { next.push(*fr); }
-        }
-        next.retain(|r| r.w > EPS && r.h > EPS);
-        self.free = next;
-        self.prune();
-        self.used.push(inflated);
-        Some(Placed { rect: Rect { x, y, w: aw, h: ah }, rotated })
+        self.commit(Rect { x, y, w: aw + self.gx, h: ah + self.gy });
+        Some(Placed { rect: Rect { x: x - lim.left, y: y - lim.top, w: aw, h: ah }, rotated })
+    }
+
+    fn reserve(&mut self, r: Rect) -> bool {
+        self.commit(Rect { x: r.x + self.lim.left, y: r.y + self.lim.top, w: r.w + self.gx, h: r.h + self.gy });
+        true
     }
 
     fn largest_free_area(&self) -> f64 {
