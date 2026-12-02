@@ -7,7 +7,8 @@ import PreviewTab from './components/PreviewTab'
 import SettingsTab from './components/SettingsTab'
 import TemplateTab from './components/TemplateTab'
 import { Button, Spinner } from './components/ui'
-import { inTauri } from './lib/api'
+import { api, errorText, inTauri } from './lib/api'
+import { isWeb } from './lib/platform'
 import { isStale, projectName, useStore, type Tab } from './store'
 
 const TABS: { id: Tab; label: string }[] = [
@@ -38,6 +39,13 @@ export default function App() {
     if (typeof f === 'string') await openProject(f)
   }
   useEffect(() => { void refreshLibrary() }, [refreshLibrary])
+  // Another program can open this page with ?job=<id>: load that job and show its preview.
+  useEffect(() => {
+    const id = isWeb ? new URLSearchParams(window.location.search).get('job') : null
+    if (!id) return
+    history.replaceState(null, '', window.location.pathname)
+    api.loadJob(id).then((job) => useStore.getState().loadJob(job)).catch((e) => setNotice({ kind: 'error', text: errorText(e) }))
+  }, [setNotice])
   const canOptimize = labels.some((l) => l.quantity > 0) && busy !== 'optimize'
   const canExport = !!layout && layout.placements.length > 0 && !stale
 
@@ -67,7 +75,7 @@ export default function App() {
         </div>
       </header>
 
-      {!inTauri() && (
+      {!inTauri() && !isWeb && (
         <div className="bg-amber-100 px-5 py-2 text-sm text-amber-900">
           Running in a plain browser: PDF features need the desktop shell. Start it with <code>npm run tauri dev</code>.
         </div>

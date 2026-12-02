@@ -6,10 +6,12 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:web": "vite build --mode web --outDir dist-web",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri",
     "test:core": "cargo test --workspace",
     "test": "vitest run",
+    "test:plugin": "node --test plugin/*.test.mjs",
     "test:all": "cargo test --workspace && npm run typecheck && vitest run"
   },
   "dependencies": {

@@ -1,17 +1,64 @@
 //! Layered artwork: one source PDF can hold every product as a layer (optional content
-//! group). Layer names are the contract with the designer: `visible` is always shown, the
-//! chosen product layer is shown, text layers get new text, and everything else is hidden.
+//! group). The layer **vocabulary** is how a designer talks to the app, by layer name:
+//!
+//! | Layer name | Meaning |
+//! |---|---|
+//! | `visible` | always shown |
+//! | `hidden` | never shown |
+//! | a layer **chosen as a variable** | the layer's one line of live text is replaced by the job's value, and the layer is shown only when a value is given |
+//! | `<variable>-label` | a caption that belongs to a variable: shown exactly when the variable is |
+//! | anything else | a product layer: shown only when it is the selected one (the SKU) |
+//!
+//! Which layers are variables is a choice made per artwork (the library entry keeps it); new artwork
+//! starts with the layers named in the plugin settings (`DEFAULT_VARIABLES` until set). New roles
+//! are new arms in `role`.
 
 use crate::geometry::num;
 use crate::PdfError;
 use lopdf::content::Content;
 use lopdf::{Dictionary, Document, Object, ObjectId};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-const ALWAYS_ON: &str = "visible";
-const BATCH_LAYERS: [&str; 2] = ["batch-date", "batch-ref"];
+pub const ALWAYS_SHOWN: &str = "visible";
+pub const NEVER_SHOWN: &str = "hidden";
+pub const CAPTION_SUFFIX: &str = "-label";
+const ALWAYS_ON: &str = ALWAYS_SHOWN;
+const ALWAYS_OFF: &str = NEVER_SHOWN;
+const CAPTION: &str = CAPTION_SUFFIX;
+/// The layer names taken as variables until the plugin settings say otherwise.
+pub const DEFAULT_VARIABLES: [&str; 2] = ["batch-date", "batch-ref"];
 
 fn invalid<T>(m: String) -> Result<T, PdfError> { Err(PdfError::Invalid(m)) }
+
+/// What a layer is for, as shown to the user.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LayerInfo {
+    pub name: String,
+    /// "visible", "hidden", "variable", "caption" or "product".
+    pub role: String,
+    /// Shown in the file's own view.
+    pub on: bool,
+    /// The layer's sample text (variables).
+    pub text: String,
+}
+
+impl Default for LayerInfo {
+    fn default() -> Self { LayerInfo { name: String::new(), role: "product".into(), on: false, text: String::new() } }
+}
+
+/// A layer's role, given which layers of its artwork were chosen as variables.
+pub fn role(name: &str, variables: &BTreeSet<String>) -> &'static str {
+    let owner = name.strip_suffix(CAPTION).unwrap_or(name);
+    match name {
+        ALWAYS_ON => "visible",
+        ALWAYS_OFF => "hidden",
+        _ if variables.contains(name) => "variable",
+        _ if owner != name && variables.contains(owner) => "caption",
+        _ => "product",
+    }
+}
 
 fn dict<'a>(doc: &'a Document, o: &'a Object) -> Option<&'a Dictionary> { doc.dereference(o).ok()?.1.as_dict().ok() }
 fn entry<'a>(doc: &'a Document, d: &'a Dictionary, key: &[u8]) -> Option<&'a Dictionary> { dict(doc, d.get(key).ok()?) }
@@ -49,29 +96,47 @@ fn name_of(doc: &Document, id: ObjectId) -> String {
     }
 }
 
-/// The layers to switch off: the file's own choice, or (with a product layer selected)
-/// everything except `visible`, that product and the text layers.
-pub(crate) fn hidden_for(doc: &Document, resources: Option<&Object>, selected: Option<&str>, texts: &BTreeMap<String, String>)
+/// The layers to switch off. Without a selected product or variables this is the file's own
+/// choice. Otherwise the vocabulary decides (see the module notes); with a product selected,
+/// every other product layer is off, and without one they keep the file's own state.
+pub(crate) fn hidden_for(doc: &Document, resources: Option<&Object>, selected: Option<&str>, texts: &BTreeMap<String, String>, variables: &BTreeSet<String>)
     -> Result<BTreeSet<ObjectId>, PdfError> {
     let (all, default_hidden) = layers(doc);
-    let Some(selected) = selected else { return Ok(default_hidden) };
-    let used: BTreeSet<String> = properties(doc, resources).iter().map(|(_, id)| name_of(doc, *id)).collect();
-    for want in [selected, ALWAYS_ON] {
-        if !used.contains(want) {
-            let have: Vec<&str> = used.iter().map(String::as_str).filter(|n| !n.is_empty()).collect();
-            return invalid(format!("The artwork has no layer called \"{want}\". Its layers are: {}.", have.join(", ")));
+    if selected.is_none() && texts.is_empty() { return Ok(default_hidden); }
+    if let Some(selected) = selected {
+        let used: BTreeSet<String> = properties(doc, resources).iter().map(|(_, id)| name_of(doc, *id)).collect();
+        for want in [selected, ALWAYS_ON] {
+            if !used.contains(want) {
+                let have: Vec<&str> = used.iter().map(String::as_str).filter(|n| !n.is_empty()).collect();
+                return invalid(format!("The artwork has no layer called \"{want}\". Its layers are: {}.", have.join(", ")));
+            }
         }
     }
     Ok(all.into_iter().filter(|id| {
-        let n = name_of(doc, *id);
-        !(n == selected || n == ALWAYS_ON || BATCH_LAYERS.contains(&n.as_str()) || texts.contains_key(&n))
+        let name = name_of(doc, *id);
+        let owner = name.strip_suffix(CAPTION).unwrap_or(&name);
+        match name.as_str() {
+            ALWAYS_ON => false,
+            ALWAYS_OFF => true,
+            _ if texts.contains_key(owner) => false,
+            _ if variables.contains(owner) => true,
+            _ => match selected { Some(s) => name != s, None => default_hidden.contains(id) },
+        }
     }).collect())
 }
 
-/// Batch layers present in the artwork that were given no text, so their sample text prints.
-pub(crate) fn unfilled(doc: &Document, resources: Option<&Object>, texts: &BTreeMap<String, String>) -> Vec<String> {
-    let used: BTreeSet<String> = properties(doc, resources).iter().map(|(_, id)| name_of(doc, *id)).collect();
-    BATCH_LAYERS.iter().filter(|n| used.contains(**n) && !texts.contains_key(**n)).map(|n| n.to_string()).collect()
+/// The artwork's layers with their roles and sample text, in the order the file lists them.
+pub fn describe(doc: &Document, resources: Option<&Object>, content: &[u8], variables: &BTreeSet<String>) -> Vec<LayerInfo> {
+    let (_, hidden) = layers(doc);
+    let text = all_text(content);
+    let mut props = properties(doc, resources);
+    props.sort_by(|a, b| (a.0.len(), &a.0).cmp(&(b.0.len(), &b.0)));
+    let mut seen = BTreeSet::new();
+    props.into_iter().filter_map(|(key, id)| {
+        let name = name_of(doc, id);
+        if name.is_empty() || !seen.insert(name.clone()) { return None; }
+        Some(LayerInfo { role: role(&name, variables).into(), on: !hidden.contains(&id), text: text.get(&key).cloned().unwrap_or_default(), name })
+    }).collect()
 }
 
 fn delimiter(c: u8) -> bool { c.is_ascii_whitespace() || c == 0 || b"()<>[]{}/%".contains(&c) }
@@ -200,24 +265,30 @@ pub(crate) fn replace_text(doc: &Document, resources: Option<&Object>, content: 
     Ok(out)
 }
 
-/// What a layer actually shows, read back with the PDF library's own content parser
-/// (independent of the editor above). Used to verify a written file.
-pub(crate) fn shown_text(content: &[u8], key: &[u8]) -> String {
-    let Ok(content) = Content::decode(content) else { return String::new() };
-    let (mut stack, mut out) = (vec![], String::new());
+/// The text each layer shows, by resource name, read with the PDF library's own content parser
+/// (independent of the editor above). Used to verify a written file and to describe layers.
+fn all_text(content: &[u8]) -> BTreeMap<Vec<u8>, String> {
+    let Ok(content) = Content::decode(content) else { return BTreeMap::new() };
+    let (mut stack, mut out): (Vec<Option<Vec<u8>>>, BTreeMap<Vec<u8>, String>) = (vec![], BTreeMap::new());
     for op in content.operations {
         match op.operator.as_str() {
-            "BDC" | "BMC" => stack.push(op.operands.get(1).and_then(|o| o.as_name().ok()) == Some(key)),
+            "BDC" | "BMC" => stack.push(match (op.operator.as_str(), op.operands.as_slice()) {
+                ("BDC", [tag, key]) if tag.as_name().ok() == Some(b"OC") => key.as_name().ok().map(<[u8]>::to_vec),
+                _ => None,
+            }),
             "EMC" => { stack.pop(); }
-            "Tj" | "TJ" if stack.contains(&true) => {
+            "Tj" | "TJ" => {
+                let Some(key) = stack.iter().rev().flatten().next() else { continue };
                 let items = op.operands.iter().flat_map(|o| match o { Object::Array(a) => a.clone(), other => vec![other.clone()] });
-                for item in items { if let Ok(s) = item.as_str() { out.push_str(&String::from_utf8_lossy(s)); } }
+                for item in items { if let Ok(s) = item.as_str() { out.entry(key.clone()).or_default().push_str(&String::from_utf8_lossy(s)); } }
             }
             _ => {}
         }
     }
     out
 }
+
+pub(crate) fn shown_text(content: &[u8], key: &[u8]) -> String { all_text(content).remove(key).unwrap_or_default() }
 
 /// Resource name of the layer called `name`.
 pub(crate) fn key_of(doc: &Document, resources: Option<&Object>, name: &str) -> Vec<Vec<u8>> {

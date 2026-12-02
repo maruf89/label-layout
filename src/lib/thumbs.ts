@@ -6,12 +6,15 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 
 const cache = new Map<string, Promise<string>>()
 
-/** Renders page 1 of a local PDF to a PNG data URL (longest side ≈ maxPx). Cached by path. */
-export function thumbnail(path: string, maxPx = 720): Promise<string> {
-  const key = `${path}|${maxPx}`
+/** Which layer and variable text of layered artwork to show; absent = the file as saved. */
+export interface LabelView { layer: string | null; texts: Record<string, string>; variableLayers: string[] }
+
+/** Renders page 1 of a local PDF to a PNG data URL (longest side ≈ maxPx). Cached by path and view. */
+export function thumbnail(path: string, maxPx = 720, view?: LabelView): Promise<string> {
+  const key = `${path}|${maxPx}|${view ? JSON.stringify([view.layer, view.texts, view.variableLayers]) : ''}`
   let p = cache.get(key)
   if (!p) {
-    p = render(path, maxPx)
+    p = render(path, maxPx, view)
     p.catch(() => cache.delete(key))
     cache.set(key, p)
   }
@@ -22,8 +25,9 @@ export function forgetThumbnail(path: string) {
   for (const k of [...cache.keys()]) if (k.startsWith(`${path}|`)) cache.delete(k)
 }
 
-async function render(path: string, maxPx: number): Promise<string> {
-  const data = new Uint8Array(await api.readPdf(path))
+// With a view the PDF is made by the same code that exports, so the preview shows what prints.
+async function render(path: string, maxPx: number, view?: LabelView): Promise<string> {
+  const data = new Uint8Array(view ? await api.previewLabel(path, view.layer, view.texts, view.variableLayers) : await api.readPdf(path))
   const doc = await pdfjs.getDocument({ data }).promise
   try {
     const page = await doc.getPage(1)

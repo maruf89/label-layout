@@ -53,6 +53,8 @@ pub struct PdfInfo {
     /// Which page box defined the size: "TrimBox", "CropBox" or "MediaBox".
     pub box_source: String,
     pub warnings: Vec<String>,
+    /// Layers of layered artwork (empty for ordinary PDFs).
+    pub layers: Vec<crate::LayerInfo>,
 }
 
 pub(crate) fn num(doc: &Document, o: &Object) -> Option<f64> {
@@ -139,7 +141,13 @@ pub fn load_doc(path: &Path) -> Result<Document, PdfError> {
     Ok(doc)
 }
 
+/// Reads a label PDF. Layers named in `DEFAULT_VARIABLES` count as variables.
 pub fn inspect_file(path: &Path) -> Result<PdfInfo, PdfError> {
+    inspect_file_with(path, &crate::DEFAULT_VARIABLES.iter().map(|s| s.to_string()).collect())
+}
+
+/// Reads a label PDF; `variables` are the layer names chosen as variables.
+pub fn inspect_file_with(path: &Path, variables: &std::collections::BTreeSet<String>) -> Result<PdfInfo, PdfError> {
     let doc = load_doc(path)?;
     let pages = doc.get_pages();
     let first = pages.values().next().ok_or(PdfError::NoPages)?;
@@ -157,5 +165,6 @@ pub fn inspect_file(path: &Path) -> Result<PdfInfo, PdfError> {
         user_unit: g.user_unit,
         box_source: g.box_source.to_string(),
         warnings,
+        layers: doc.get_page_content(*first).map(|c| crate::layers::describe(&doc, inherited(&doc, *first, b"Resources"), &c, variables)).unwrap_or_default(),
     })
 }

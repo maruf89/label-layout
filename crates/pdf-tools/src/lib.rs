@@ -8,7 +8,8 @@ pub mod geometry;
 pub mod testutil;
 
 pub use compose::{compose, verify_export, ComposeInput, ComposeLabel, ExportReport, MarkIn, PlacementIn};
-pub use geometry::{inspect_file, PageGeometry, PdfInfo};
+pub use geometry::{inspect_file, inspect_file_with, PageGeometry, PdfInfo};
+pub use layers::{role, LayerInfo, ALWAYS_SHOWN, CAPTION_SUFFIX, DEFAULT_VARIABLES, NEVER_SHOWN};
 
 pub const MM_PER_PT: f64 = 25.4 / 72.0;
 pub const PT_PER_MM: f64 = 72.0 / 25.4;

@@ -56,7 +56,7 @@ export interface LabelSpec {
   /** Blank space inside the trim per side (label orientation); may overlap the paper margin. */
   whitespace: Margins
 }
-export interface LabelInput extends LabelSpec { path: string | null; name: string | null; layer?: string | null; texts?: Record<string, string> }
+export interface LabelInput extends LabelSpec { path: string | null; name: string | null; layer?: string | null; texts?: Record<string, string>; variableLayers?: string[] }
 
 export interface Placement {
   labelId: number
@@ -105,6 +105,9 @@ export interface Layout {
   warnings: string[]
 }
 
+/** One layer of layered artwork. Roles: visible, hidden, variable, caption, product (a SKU). */
+export interface LayerInfo { name: string; role: string; on: boolean; text: string }
+
 export interface PdfInfo {
   pageCount: number
   widthMm: number
@@ -113,6 +116,7 @@ export interface PdfInfo {
   userUnit: number
   boxSource: string
   warnings: string[]
+  layers?: LayerInfo[]
 }
 export interface InspectResult { path: string; name: string; info: PdfInfo | null; error: string | null }
 
@@ -142,6 +146,8 @@ export interface ProjectLabel {
   maxExtra: number
   whitespace?: Margins
   libraryId?: string | null
+  layer?: string | null
+  variables?: Record<string, string>
 }
 export interface ProjectFile {
   format: string
@@ -181,10 +187,23 @@ export interface LibraryEntry {
   tags: string[]
   notes: string
   addedAt: number
+  layers?: LayerInfo[]
+  /** Product layer name -> the SKU it stands for, where the names differ. */
+  layerSkus?: Record<string, string>
+  /** The layers chosen as variables: their text is filled in at print time, by layer name. */
+  variableLayers?: string[]
 }
+/** Plugin-wide settings of the library. */
+export interface LibrarySettings { variableNames: string[] }
 export interface LibraryItem extends LibraryEntry { path: string; missing: boolean }
 export interface LibraryList { items: LibraryItem[]; warnings: string[] }
-export interface AddReport { added: LibraryItem[]; skipped: string[] }
+export interface AddReport { added: LibraryItem[]; skipped: string[]; existing?: LibraryItem[] }
+
+/** A job loaded by another program through the web version's plugin interface. */
+export interface LoadedJob {
+  labels: { item: LibraryItem; layer: string | null; variables: Record<string, string>; quantity: number; name: string }[]
+  settings: Settings
+}
 
 /** Ranges of acceptable label sizes plus the blank border the artwork will keep. */
 export interface TemplateRequest {

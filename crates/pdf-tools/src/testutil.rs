@@ -90,3 +90,33 @@ pub fn make_label_pdf(spec: &SampleSpec) -> Document {
     doc.trailer.set("Root", catalog);
     doc
 }
+
+/// One file holding every product as a layer, the way the designer exports it: `hidden`, `visible`,
+/// two product layers (`sku-a`, `sku-b`, which is showing), and the batch text layers with sample
+/// text. Only the characters in `glyphs` (plus the space) exist in the embedded font.
+pub fn make_layered_label_pdf(glyphs: &str) -> Document {
+    let mut doc = make_label_pdf(&SampleSpec::new("A", 60.0, 40.0, (0.9, 0.3, 0.3)));
+    let names = ["hidden", "visible", "sku-a", "sku-b", "batch-date", "batch-ref", "batch-date-label"];
+    let ids: Vec<_> = names.iter().map(|n| doc.add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal(*n) })).collect();
+    let off: Vec<Object> = [0, 2, 4, 5, 6].iter().map(|i| ids[*i].into()).collect();
+    let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    doc.get_object_mut(root).unwrap().as_dict_mut().unwrap().set("OCProperties", dictionary! {
+        "OCGs" => ids.iter().map(|i| Object::from(*i)).collect::<Vec<_>>(), "D" => dictionary! { "OFF" => off },
+    });
+    let widths: Vec<Object> = (32u8..127).map(|c| Object::Integer(if c == b' ' || glyphs.contains(c as char) { 500 } else { 0 })).collect();
+    let font = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "TrueType", "BaseFont" => "ABCDEF+Sample",
+        "Encoding" => "WinAnsiEncoding", "FirstChar" => 32, "LastChar" => 126, "Widths" => widths });
+    let mut props = lopdf::Dictionary::new();
+    for (i, id) in ids.iter().enumerate() { props.set(format!("MC{i}"), Object::Reference(*id)); }
+    let mut content = String::new();
+    for i in 0..4 { content.push_str(&format!("/OC /MC{i} BDC 0 0 1 1 re f EMC\n")); }
+    content.push_str("/OC /MC4 BDC BT /F9 4 Tf 5 5 Td (00/00/0000 )Tj ET EMC\n");
+    content.push_str("/OC /MC5 BDC BT /F9 4 Tf 0.1 Tc 5 12 Td [(L)-18(OT )] TJ 0 Tc (0123456789-)Tj ET EMC\n");
+    content.push_str("/OC /MC6 BDC 0 0 2 2 re f EMC\n");
+    let content = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+    let page = *doc.get_pages().values().next().unwrap();
+    let page = doc.get_object_mut(page).unwrap().as_dict_mut().unwrap();
+    page.set("Contents", content);
+    page.set("Resources", dictionary! { "Font" => dictionary! { "F9" => font }, "Properties" => props });
+    doc
+}

@@ -1,5 +1,5 @@
 import type { Layout, Settings } from './types'
-import { colorFor, effH, effW, type Label } from '../store'
+import { colorFor, effH, effW, labelView, type Label } from '../store'
 import { thumbnail } from './thumbs'
 import { outlineSegments, printableArea } from './whitespace'
 
@@ -34,7 +34,7 @@ export async function renderSheetPng(layout: Layout, labels: Label[], settings: 
   const used = new Set(layout.placements.filter((p) => p.page === page).map((p) => p.labelId))
   for (const l of labels) {
     if (!used.has(l.id)) continue
-    try { imgs.set(l.id, await loadImage(await thumbnail(l.path, 1600))) } catch { /* draw the outline only */ }
+    try { imgs.set(l.id, await loadImage(await thumbnail(l.path, 1600, labelView(l)))) } catch { /* draw the outline only */ }
   }
 
   for (const p of layout.placements.filter((q) => q.page === page)) {

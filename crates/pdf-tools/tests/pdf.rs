@@ -447,39 +447,14 @@ fn hidden_layers_stay_hidden() {
     assert!(pdf_tools::verify_export(&bad, &input).is_err());
 }
 
-/// One file holding every product as a layer, plus batch text layers with sample text.
 fn layered_artwork(path: &Path, glyphs: &str) {
-    use lopdf::{dictionary, Object, Stream};
-    let mut doc = make_label_pdf(&SampleSpec::new("A", 60.0, 40.0, (0.9, 0.3, 0.3)));
-    let names = ["hidden", "visible", "sku-a", "sku-b", "batch-date", "batch-ref"];
-    let ids: Vec<_> = names.iter().map(|n| doc.add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal(*n) })).collect();
-    // the way the file was saved: sku-b showing, the batch layers switched off
-    let off: Vec<Object> = [0, 2, 4, 5].iter().map(|i| ids[*i].into()).collect();
-    let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
-    doc.get_object_mut(root).unwrap().as_dict_mut().unwrap().set("OCProperties", dictionary! {
-        "OCGs" => ids.iter().map(|i| Object::from(*i)).collect::<Vec<_>>(), "D" => dictionary! { "OFF" => off },
-    });
-    // a subset font: only the characters in `glyphs` (and the space) have a width
-    let widths: Vec<Object> = (32u8..127).map(|c| Object::Integer(if c == b' ' || glyphs.contains(c as char) { 500 } else { 0 })).collect();
-    let font = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "TrueType", "BaseFont" => "ABCDEF+Sample",
-        "Encoding" => "WinAnsiEncoding", "FirstChar" => 32, "LastChar" => 126, "Widths" => widths });
-    let mut props = lopdf::Dictionary::new();
-    for (i, id) in ids.iter().enumerate() { props.set(format!("MC{i}"), Object::Reference(*id)); }
-    let mut content = String::new();
-    for i in 0..4 { content.push_str(&format!("/OC /MC{i} BDC 0 0 1 1 re f EMC\n")); }
-    content.push_str("/OC /MC4 BDC BT /F9 4 Tf 5 5 Td (00/00/0000 )Tj ET EMC\n");
-    content.push_str("/OC /MC5 BDC BT /F9 4 Tf 0.1 Tc 5 12 Td [(L)-18(OT )] TJ 0 Tc (0123456789-)Tj ET EMC\n");
-    let content = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
-    let page = *doc.get_pages().values().next().unwrap();
-    let page = doc.get_object_mut(page).unwrap().as_dict_mut().unwrap();
-    page.set("Contents", content);
-    page.set("Resources", dictionary! { "Font" => dictionary! { "F9" => font }, "Properties" => props });
-    doc.save(path).unwrap();
+    pdf_tools::testutil::make_layered_label_pdf(glyphs).save(path).unwrap();
 }
 
 fn layered_input(src: PathBuf, layer: &str, lot: &str) -> ComposeInput {
     let mut l = label(1, src, 60.0, 40.0);
     l.layer = Some(layer.into());
+    l.variable_layers = ["batch-date".to_string(), "batch-ref".to_string()].into();
     l.texts = [("batch-date".to_string(), "01/12/2027".to_string()), ("batch-ref".to_string(), lot.to_string())].into();
     ComposeInput {
         sheet_w_mm: 210.0, sheet_h_mm: 297.0, pages: 1, labels: vec![l],
@@ -525,4 +500,47 @@ fn unknown_layers_and_missing_characters_stop_the_export() {
     let err = compose(&layered_input(src, "sku-a", "LOT 261201-1"), &out).unwrap_err().to_string();
     assert!(err.contains("missing") && err.contains('2'), "{err}");
     assert!(!out.exists());
+}
+
+fn off_layers(out: &Path) -> Vec<String> {
+    let doc = Document::load(out).unwrap();
+    let props = doc.catalog().unwrap().get(b"OCProperties").unwrap().as_dict().unwrap();
+    let off = props.get(b"D").unwrap().as_dict().unwrap().get(b"OFF").unwrap().as_array().unwrap();
+    let mut names: Vec<String> = off.iter().map(|r| String::from_utf8_lossy(doc.get_dictionary(r.as_reference().unwrap()).unwrap()
+        .get(b"Name").unwrap().as_str().unwrap()).into_owned()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_variable_nobody_supplied_stays_hidden_and_its_caption_follows_the_date() {
+    let src = tmp("layered-vocab.pdf");
+    layered_artwork(&src, "0123456789-/LOT");
+    let mut input = layered_input(src.clone(), "sku-a", "unused");
+    input.labels[0].texts.remove("batch-ref"); // this product needs a date but no lot
+    let out = tmp("layered-vocab-out.pdf");
+    compose(&input, &out).unwrap();
+    // no sample text is printed for the lot, and the caption belongs to the (shown) date
+    assert_eq!(off_layers(&out), ["batch-ref", "hidden", "sku-b"]);
+
+    input.labels[0].texts.clear(); // no variables at all: the caption goes with the date
+    compose(&input, &out).unwrap();
+    assert_eq!(off_layers(&out), ["batch-date", "batch-date-label", "batch-ref", "hidden", "sku-b"]);
+}
+
+#[test]
+fn layers_are_described_with_their_roles() {
+    let src = tmp("layered-describe.pdf");
+    layered_artwork(&src, "0123456789-/LOT");
+    let layers = inspect_file(&src).unwrap().layers;
+    let get = |n: &str| layers.iter().find(|l| l.name == n).unwrap_or_else(|| panic!("{n} missing: {layers:?}"));
+    let roles: Vec<(&str, &str)> = layers.iter().map(|l| (l.name.as_str(), l.role.as_str())).collect();
+    assert_eq!(roles, [("hidden", "hidden"), ("visible", "visible"), ("sku-a", "product"), ("sku-b", "product"),
+        ("batch-date", "variable"), ("batch-ref", "variable"), ("batch-date-label", "caption")]);
+    assert!(get("sku-b").on && !get("sku-a").on && get("visible").on);
+    assert_eq!(get("batch-date").text.trim(), "00/00/0000");
+    assert_eq!(get("batch-ref").text, "LOT 0123456789-");
+    // ordinary PDFs have no layers
+    let plain = write(&SampleSpec::new("P", 40.0, 30.0, (0.5, 0.5, 0.5)), "plain-layers.pdf");
+    assert!(inspect_file(&plain).unwrap().layers.is_empty());
 }

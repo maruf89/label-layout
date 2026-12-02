@@ -1,5 +1,5 @@
 use crate::geometry::{inherited, load_doc, num, page_geometry};
-use crate::layers::{hidden_for, key_of, layers, properties, replace_text, shown_text, unfilled};
+use crate::layers::{hidden_for, key_of, layers, properties, replace_text, shown_text};
 use crate::{PdfError, MM_PER_PT, PT_PER_MM};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use serde::Serialize;
@@ -18,6 +18,8 @@ pub struct ComposeLabel {
     pub layer: Option<String>,
     /// New text per text layer, keyed by layer name.
     pub texts: BTreeMap<String, String>,
+    /// The artwork's layers chosen as variables (see `layers.rs`).
+    pub variable_layers: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -118,11 +120,8 @@ fn import_label(dest: &mut Document, label: &ComposeLabel, bleed_pt: f64, warnin
     let group = src.get_object(first).ok().and_then(|o| o.as_dict().ok()).and_then(|d| d.get(b"Group").ok()).cloned();
 
     let res = inherited(&src, first, b"Resources");
-    let hidden = hidden_for(&src, res, label.layer.as_deref(), &label.texts)?;
+    let hidden = hidden_for(&src, res, label.layer.as_deref(), &label.texts, &label.variable_layers)?;
     let content = replace_text(&src, res, &content, &label.texts)?;
-    for layer in unfilled(&src, res, &label.texts) {
-        warnings.push(format!("{}: layer \"{layer}\" was given no text, so its sample text will print.", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
-    }
     let layers = layers(&src).0;
 
     dest.max_id = dest.max_id.max(src.max_id);
@@ -335,7 +334,7 @@ pub fn verify_export(path: &Path, input: &ComposeInput) -> Result<Vec<String>, P
         art_mm.insert(id, g.visible_mm());
         src_images += count_images(&src);
         let res = inherited(&src, first, b"Resources");
-        let hidden = hidden_for(&src, res, l.layer.as_deref(), &l.texts)?;
+        let hidden = hidden_for(&src, res, l.layer.as_deref(), &l.texts, &l.variable_layers)?;
         src_layers.insert(id, properties(&src, res).into_iter().map(|(k, ocg)| (k, hidden.contains(&ocg))).collect());
         src_texts.insert(id, l.texts.iter().flat_map(|(name, text)| key_of(&src, res, name).into_iter().map(move |k| (k, name.clone(), text.clone()))).collect());
         src_content.insert(id, replace_text(&src, res, &src.get_page_content(first)?, &l.texts)?);

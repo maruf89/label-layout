@@ -3,6 +3,7 @@ import { ask, open } from '@tauri-apps/plugin-dialog'
 import { useFileDrop } from '../lib/filedrop'
 import type { LibraryItem } from '../lib/types'
 import { describeWhitespace } from '../lib/whitespace'
+import { canBeVariable } from '../lib/layers'
 import { fmt, useStore } from '../store'
 import Thumb from './Thumb'
 import { allTags, hasTag, TagFilter, TagInput } from './tags'
@@ -12,6 +13,8 @@ import { WhitespaceDialog } from './WhitespaceEditor'
 const sizeOf = (it: LibraryItem) => [it.overrideW ?? it.detectedW, it.overrideH ?? it.detectedH] as const
 
 type Sort = 'name' | 'newest' | 'size'
+
+const ROLE_TEXT: Record<string, string> = { visible: 'always shown', hidden: 'never shown', variable: 'variable', caption: 'caption', product: 'product (SKU)' }
 
 /** Search + tag filter state shared by the library tab and the picker. */
 export function useLibraryFilter(items: LibraryItem[]) {
@@ -88,6 +91,37 @@ function Detail({ it, onClose }: { it: LibraryItem; onClose: () => void }) {
         </Row>
       </div>
 
+      {(it.layers ?? []).length > 0 && (
+        <div className="space-y-2 rounded-lg border border-slate-200 p-3">
+          <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">Layers</div>
+          {(it.layers ?? []).map((l) => {
+            const isVariable = l.role === 'variable'
+            return (
+              <div key={l.name} className="flex items-center gap-2 text-sm">
+                <span className="min-w-0 flex-1 truncate text-slate-800" title={l.name}>{l.name}</span>
+                {(l.role === 'visible' || l.role === 'hidden' || l.role === 'caption') && (
+                  <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-500">{ROLE_TEXT[l.role]}</span>
+                )}
+                {l.role !== 'visible' && l.role !== 'hidden' && l.role !== 'caption' && (
+                  <label className={`flex shrink-0 items-center gap-1 text-xs ${canBeVariable(l) ? 'cursor-pointer text-slate-600' : 'text-slate-300'}`}
+                    title={canBeVariable(l) ? 'Its text is filled in when printing, by this layer name' : 'Only a layer with live text can be a variable'}>
+                    <input type="checkbox" className="h-3.5 w-3.5 accent-indigo-600" aria-label={`${l.name} is a variable`} checked={isVariable} disabled={!canBeVariable(l)}
+                      onChange={(e) => { const cur = it.variableLayers ?? []; libraryUpdate(it.id, { variableLayers: e.target.checked ? [...cur, l.name] : cur.filter((n) => n !== l.name) }) }} />
+                    variable
+                  </label>
+                )}
+                {l.role === 'product' && (
+                  <input aria-label={`SKU for ${l.name}`} placeholder="SKU" value={(it.layerSkus ?? {})[l.name] ?? ''}
+                    onChange={(e) => { const m = { ...(it.layerSkus ?? {}) }; if (e.target.value) m[l.name] = e.target.value; else delete m[l.name]; libraryUpdate(it.id, { layerSkus: m }) }}
+                    className="w-28 shrink-0 rounded border border-slate-300 bg-white px-1.5 py-1 text-xs text-slate-900" />
+                )}
+              </div>
+            )
+          })}
+          <p className="text-xs text-slate-500">Tick the layers whose text is filled in when printing (a date, a lot). Every other layer is a product and stands for the SKU of the same name; type a SKU where the names differ.</p>
+        </div>
+      )}
+
       <div className="space-y-2 rounded-lg border border-slate-200 p-3">
         <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">Size</div>
         <div className="flex items-center gap-1.5">
@@ -124,6 +158,20 @@ function Detail({ it, onClose }: { it: LibraryItem; onClose: () => void }) {
       </div>
       {inJob && <p className="text-xs text-slate-500">Already in the current job. Changes here don't affect labels already added.</p>}
     </aside>
+  )
+}
+
+/** Plugin-wide: which layer names new artwork takes as variables. */
+function VariableNames() {
+  const { librarySettings, saveLibrarySettings } = useStore()
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+      <span title="New artwork starts with its layers of these names chosen as variables. Each artwork can change its own choice.">Variable layers for new artwork</span>
+      <div className="min-w-[260px] max-w-md flex-1">
+        <TagInput tags={librarySettings.variableNames} suggestions={[]} placeholder="Layer names, e.g. batch-date" listId="variable-name-suggestions"
+          onChange={(names) => void saveLibrarySettings(names)} />
+      </div>
+    </div>
   )
 }
 
@@ -172,6 +220,7 @@ export default function LibraryTab() {
           </button>
         ) : (
           <>
+            <VariableNames />
             <div className="flex flex-wrap items-center gap-2">
               <input value={f.query} onChange={(e) => f.setQuery(e.target.value)} placeholder="Search name, tag or notes…"
                 className="w-64 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500" />

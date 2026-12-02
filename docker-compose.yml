@@ -1,0 +1,36 @@
+# Label Layout as a plugin (or on its own).  cp .env.example .env, edit it, then:
+#   docker compose up -d            (pulls the published image)   or   docker compose up -d --build
+services:
+  label-layout:
+    image: ghcr.io/maruf89/label-layout:${LABEL_VERSION:-latest}
+    build: .
+    restart: unless-stopped
+    init: true
+    environment:
+      LABEL_API_KEY: ${LABEL_API_KEY:-}      # the host backend's key (private side); the private side is off when empty
+      PUBLIC_URL: ${PUBLIC_URL:-}            # where users reach the screens, e.g. https://sales.example.com/pll/label-layout/
+      LABEL_PASSWORD: ${LABEL_PASSWORD:-}    # only to open the screens directly; leave empty to allow links from the backend only
+      EMBED_ORIGINS: ${EMBED_ORIGINS:-}      # other same-site origins allowed to frame the screens
+    ports:
+      # PUBLIC side, for the reverse proxy. 127.0.0.1 only: Docker writes its own firewall rules, which
+      # UFW does not filter, so without this address the port would be open to the internet.
+      - "127.0.0.1:${LABEL_PORT:-8090}:8090"
+      # The PRIVATE side (8091) is deliberately not published. A backend in Docker reaches it as
+      # http://label-layout:8091 over the shared network below. A backend outside Docker needs this line:
+      # - "127.0.0.1:8091:8091"
+    networks: [plugins]
+    volumes:
+      - data:/data          # artwork library, projects, presets, uploads, exports, jobs: the plugin's own
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  # Join this from the host application's compose file to reach the private side:
+  #   networks: { saulaya-plugins: { external: true } }   (and add it to the backend service)
+  plugins:
+    name: saulaya-plugins
+
+volumes:
+  data:

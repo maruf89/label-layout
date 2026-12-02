@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { open } from '@tauri-apps/plugin-dialog'
 import { downloadDir } from '@tauri-apps/api/path'
 import { api, errorText } from '../lib/api'
+import { isWeb } from '../lib/platform'
 import { renderSheetPng } from '../lib/png'
 import type { ExportReport } from '../lib/types'
 import { cleanStem, recallExport, rememberExport } from '../lib/exportMemory'
@@ -64,13 +65,15 @@ export default function ExportDialog({ onClose }: { onClose: () => void }) {
             <h2 className="text-lg font-semibold">Export PDF</h2>
             <p className="mt-1 text-sm text-slate-500">{layout?.pages} sheet(s), {layout?.placements.length} labels. Artwork stays vector; nothing is scaled.</p>
             <div className="mt-5 space-y-4">
-              <div>
-                <div className="mb-1 text-xs font-medium text-slate-500">Destination folder</div>
-                <div className="flex gap-2">
-                  <input value={folder} onChange={(e) => setFolder(e.target.value)} className="min-w-0 flex-1 rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
-                  <Button onClick={choose}>Choose…</Button>
+              {isWeb ? <p className="text-sm text-slate-500">The file is saved to your browser's downloads.</p> : (
+                <div>
+                  <div className="mb-1 text-xs font-medium text-slate-500">Destination folder</div>
+                  <div className="flex gap-2">
+                    <input value={folder} onChange={(e) => setFolder(e.target.value)} className="min-w-0 flex-1 rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
+                    <Button onClick={choose}>Choose…</Button>
+                  </div>
                 </div>
-              </div>
+              )}
               <div>
                 <div className="mb-1 text-xs font-medium text-slate-500">File name</div>
                 <div className="flex items-stretch overflow-hidden rounded-md border border-slate-300 focus-within:border-indigo-500 focus-within:ring-1 focus-within:ring-indigo-500">
@@ -100,7 +103,7 @@ export default function ExportDialog({ onClose }: { onClose: () => void }) {
         ) : (
           <>
             <h2 className="text-lg font-semibold text-emerald-700">✓ Exported and verified</h2>
-            <p className="mt-1 break-all text-sm text-slate-600">{report.path}</p>
+            <p className="mt-1 break-all text-sm text-slate-600">{isWeb ? `${report.path.split('/').pop()} (in your downloads)` : report.path}</p>
             <ul className="mt-4 space-y-1.5 text-sm text-slate-700">
               {report.checks.map((c, i) => <li key={i} className="flex gap-2"><span className="text-emerald-600">✓</span>{c}</li>)}
             </ul>

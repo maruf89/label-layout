@@ -13,9 +13,8 @@ export const allTags = (lists: string[][]): { tag: string; count: number }[] => 
 export const hasTag = (tags: string[], t: string) => tags.some((x) => x.toLowerCase() === t.toLowerCase())
 
 /** Editable list of tag chips with suggestions from the tags already in use. */
-export function TagInput({ tags, onChange, suggestions }: { tags: string[]; onChange: (t: string[]) => void; suggestions: string[] }) {
+export function TagInput({ tags, onChange, suggestions, placeholder = 'Add tags…', listId = 'tag-suggestions' }: { tags: string[]; onChange: (t: string[]) => void; suggestions: string[]; placeholder?: string; listId?: string }) {
   const [text, setText] = useState('')
-  const listId = 'tag-suggestions'
   const commit = (raw: string) => {
     const add = raw.split(',').map((t) => t.trim()).filter((t) => t && !hasTag(tags, t))
     if (add.length) onChange([...tags, ...add])
@@ -30,7 +29,7 @@ export function TagInput({ tags, onChange, suggestions }: { tags: string[]; onCh
         </span>
       ))}
       <input
-        list={listId} value={text} placeholder={tags.length ? '' : 'Add tags…'}
+        list={listId} value={text} placeholder={tags.length ? '' : placeholder}
         onChange={(e) => (e.target.value.endsWith(',') ? commit(e.target.value) : setText(e.target.value))}
         onKeyDown={(e) => {
           if (e.key === 'Enter') { e.preventDefault(); commit(text) }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { thumbnail } from '../lib/thumbs'
+import { thumbnail, type LabelView } from '../lib/thumbs'
 import type { Margins } from '../lib/types'
 import { clampWhitespace, commonValue, detectWhitespace, hasWhitespace, noMargins } from '../lib/whitespace'
 import { Button, NumField } from './ui'
@@ -35,8 +35,8 @@ export function AllSides({ value, onChange }: { value: Margins; onChange: (v: nu
  * from the artwork. `cell*` is the label size in the layout, `art*` the PDF's own size (the
  * artwork is centred in the cell, so they differ when the label size is overridden).
  */
-export default function WhitespaceEditor({ path, artW, artH, cellW, cellH, value, onChange }: {
-  path: string; artW: number; artH: number; cellW: number; cellH: number; value: Margins; onChange: (m: Margins) => void
+export default function WhitespaceEditor({ path, view, artW, artH, cellW, cellH, value, onChange }: {
+  path: string; view?: LabelView; artW: number; artH: number; cellW: number; cellH: number; value: Margins; onChange: (m: Margins) => void
 }) {
   const [src, setSrc] = useState<string | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
@@ -47,9 +47,9 @@ export default function WhitespaceEditor({ path, artW, artH, cellW, cellH, value
   useEffect(() => {
     let alive = true
     setSrc(null)
-    thumbnail(path, 900).then((u) => alive && setSrc(u)).catch(() => {})
+    thumbnail(path, 900, view).then((u) => alive && setSrc(u)).catch(() => {})
     return () => { alive = false }
-  }, [path])
+  }, [path, JSON.stringify(view)]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const set = (side: Side, v: number) => onChange(clampWhitespace({ ...value, [side]: v }, cellW, cellH))
 
@@ -66,7 +66,7 @@ export default function WhitespaceEditor({ path, artW, artH, cellW, cellH, value
   const detect = async () => {
     setMsg('Looking at the artwork…')
     try {
-      const url = await thumbnail(path, 1000)
+      const url = await thumbnail(path, 1000, view)
       const m = await detectWhitespace(url, artW, artH, cellW, cellH)
       if (!m) { setMsg('Could not tell where the artwork ends (blank page, or a size the preview cannot match). Enter it by hand.'); return }
       onChange(m)
@@ -162,14 +162,14 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
 }
 
 /** Edits a copy of the white space; nothing is stored until Apply, and Cancel (or Esc) discards it. */
-export function WhitespaceDialog({ title, path, artW, artH, cellW, cellH, initial, onSave, onCancel }: {
-  title: string; path: string; artW: number; artH: number; cellW: number; cellH: number
+export function WhitespaceDialog({ title, path, view, artW, artH, cellW, cellH, initial, onSave, onCancel }: {
+  title: string; path: string; view?: LabelView; artW: number; artH: number; cellW: number; cellH: number
   initial: Margins; onSave: (m: Margins) => void; onCancel: () => void
 }) {
   const [draft, setDraft] = useState<Margins>(initial)
   return (
     <Modal title={title} onClose={onCancel}>
-      <WhitespaceEditor path={path} artW={artW} artH={artH} cellW={cellW} cellH={cellH} value={draft} onChange={setDraft} />
+      <WhitespaceEditor path={path} view={view} artW={artW} artH={artH} cellW={cellW} cellH={cellH} value={draft} onChange={setDraft} />
       <div className="mt-4 flex justify-end gap-2">
         <Button onClick={onCancel}>Cancel</Button>
         <Button variant="primary" onClick={() => onSave(draft)}>Apply</Button>

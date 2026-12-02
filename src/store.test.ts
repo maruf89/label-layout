@@ -10,7 +10,9 @@ vi.mock('./lib/api', () => ({
         info: { pageCount: 1, widthMm: 60, heightMm: 40, rotation: 0, userUnit: 1, boxSource: 'MediaBox', warnings: [] },
       }))
     }),
+    optimize: vi.fn(async () => ({})),
     libraryRemove: vi.fn(async () => {}),
+    libraryUpdate: vi.fn(async (e: unknown) => e),
     libraryReplace: vi.fn(async (id: string) => ({
       id, path: '/lib/x.pdf', name: 'x', detectedW: 30, detectedH: 20, pageCount: 1, boxSource: 'MediaBox', warnings: [],
     })),
@@ -21,7 +23,7 @@ vi.mock('./lib/api', () => ({
 vi.mock('./lib/thumbs', () => ({ forgetThumbnail: () => {}, thumbnail: async () => '' }))
 
 import { api } from './lib/api'
-import { useStore } from './store'
+import { labelView, toInput, useStore } from './store'
 
 const paths = () => useStore.getState().labels.map((l) => l.path)
 const ids = () => useStore.getState().labels.map((l) => l.id)
@@ -91,5 +93,63 @@ describe('library entries used by the job', () => {
     await useStore.getState().libraryReplace('e1', '/new.pdf')
     const l = useStore.getState().labels[0]
     expect([l.detectedW, l.detectedH]).toEqual([30, 20])
+  })
+})
+
+describe('layered artwork', () => {
+  const layers = [
+    { name: 'visible', role: 'visible', on: true, text: '' },
+    { name: 'sku-a', role: 'product', on: false, text: '' },
+    { name: 'batch-date', role: 'variable', on: false, text: '00/00/0000' },
+  ]
+
+  it('the same PDF can be added again for another product, and only filled variables are sent', async () => {
+    await useStore.getState().addPaths(['/a/honey.pdf'])
+    const id = ids()[0]
+    useStore.getState().updateLabel(id, { layers, layer: 'sku-a', variables: { 'batch-date': '01/12/2027', 'batch-ref': '  ' } })
+    useStore.getState().duplicateLabel(id)
+    const [first, copy] = useStore.getState().labels
+    expect(copy.id).not.toBe(first.id)
+    expect([copy.path, copy.layer, copy.variables]).toEqual([first.path, 'sku-a', { 'batch-date': '01/12/2027', 'batch-ref': '  ' }])
+    expect(toInput(first)).toMatchObject({ layer: 'sku-a', texts: { 'batch-date': '01/12/2027' } })
+    expect(Object.keys(toInput(first).texts ?? {})).toEqual(['batch-date'])
+    expect(labelView(first)).toEqual({ layer: 'sku-a', texts: { 'batch-date': '01/12/2027' }, variableLayers: ['batch-date'] })
+    useStore.getState().updateLabel(copy.id, { variables: { 'batch-date': '02/12/2027' } })
+    expect(useStore.getState().labels[0].variables['batch-date']).toBe('01/12/2027')
+  })
+
+  it('choosing a layer as a variable updates the roles at once, and only a layer with text can be one', () => {
+    const entry = (id: string) => ({ id, name: 'Honey', path: '/lib/h.pdf', layers: [...layers, { name: 'batch-date-label', role: 'product', on: false, text: '' }], variableLayers: ['batch-date'] })
+    useStore.setState({ library: [entry('e1')] as never })
+    const role = (n: string) => useStore.getState().library[0].layers!.find((l) => l.name === n)!.role
+    expect([role('batch-date'), role('batch-date-label')]).toEqual(['variable', 'product']) // as stored; the caption follows the next update
+    useStore.getState().libraryUpdate('e1', { variableLayers: ['batch-date', 'sku-a', 'visible'] }) // sku-a has no text, visible is reserved
+    expect(useStore.getState().library[0].variableLayers).toEqual(['batch-date'])
+    expect([role('batch-date'), role('batch-date-label'), role('sku-a'), role('visible')]).toEqual(['variable', 'caption', 'product', 'visible'])
+    useStore.getState().libraryUpdate('e1', { variableLayers: [] })
+    expect([role('batch-date'), role('batch-date-label')]).toEqual(['product', 'product'])
+    vi.mocked(api.libraryUpdate).mockClear()
+  })
+
+  it('a label sends the layers its artwork chose as variables, so a variable nobody filled stays hidden', async () => {
+    await useStore.getState().addPaths(['/a/honey2.pdf'])
+    useStore.getState().updateLabel(ids()[0], { layers, layer: null, variables: {} })
+    expect(toInput(useStore.getState().labels[0]).variableLayers).toEqual(['batch-date'])
+  })
+
+  it('an untouched PDF previews as saved', async () => {
+    await useStore.getState().addPaths(['/a/plain.pdf'])
+    expect(labelView(useStore.getState().labels[0])).toBeUndefined()
+  })
+
+  it('a job loaded from another program replaces the job and lays it out', async () => {
+    vi.mocked(api.optimize).mockResolvedValue({ pages: 1, placements: [] } as never)
+    const item = { id: 'e1', path: '/lib/h.pdf', name: 'Honey', detectedW: 60, detectedH: 40, layers, layerSkus: {}, whitespace: { top: 0, right: 0, bottom: 0, left: 0 } }
+    useStore.getState().loadJob({ labels: [{ item: item as never, layer: 'sku-a', variables: { 'batch-date': '01/12/2027' }, quantity: 6, name: 'Honey · sku-a' }], settings: { ...useStore.getState().settings, bleed: 1.5 } })
+    const [l] = useStore.getState().labels
+    expect([l.quantity, l.layer, l.libraryId, l.name]).toEqual([6, 'sku-a', 'e1', 'Honey · sku-a'])
+    expect(useStore.getState().settings.bleed).toBe(1.5)
+    await vi.waitFor(() => expect(api.optimize).toHaveBeenCalled())
+    expect(vi.mocked(api.optimize).mock.calls[0][0][0]).toMatchObject({ layer: 'sku-a', texts: { 'batch-date': '01/12/2027' }, quantity: 6 })
   })
 })

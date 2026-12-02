@@ -2,14 +2,14 @@ import { useState } from 'react'
 import { open } from '@tauri-apps/plugin-dialog'
 import { useFileDrop } from '../lib/filedrop'
 import { describeWhitespace } from '../lib/whitespace'
-import { colorFor, effH, effW, fmt, useStore, type Label } from '../store'
+import { colorFor, effH, effW, fmt, labelView, useStore, type Label } from '../store'
 import LibraryPicker from './LibraryPicker'
 import Thumb from './Thumb'
 import { Button, NumField } from './ui'
 import { WhitespaceDialog } from './WhitespaceEditor'
 
 function Row({ l }: { l: Label }) {
-  const { updateLabel, removeLabel, replacePath, saveLabelToLibrary } = useStore()
+  const { updateLabel, removeLabel, replacePath, saveLabelToLibrary, duplicateLabel } = useStore()
   const inLibrary = useStore((s) => !!l.libraryId && s.library.some((i) => i.id === l.libraryId))
   const [wsOpen, setWsOpen] = useState(false)
   const overridden = l.overrideW !== null || l.overrideH !== null
@@ -19,13 +19,30 @@ function Row({ l }: { l: Label }) {
   }
   return (
     <tr className="border-t border-slate-100 align-middle">
-      <td className="py-2 pl-4 pr-3"><Thumb path={l.path} color={colorFor(l.id)} /></td>
+      <td className="py-2 pl-4 pr-3"><Thumb path={l.path} color={colorFor(l.id)} view={labelView(l)} {...(l.layers.length ? { box: 'h-16 w-44', maxPx: 480 } : {})} /></td>
       <td className="max-w-[260px] py-2 pr-3">
         <div className="truncate text-sm font-medium text-slate-900" title={l.path}>{l.name}</div>
         <div className="text-xs text-slate-500">
           detected {fmt(l.detectedW)} × {fmt(l.detectedH)} mm{l.boxSource !== 'MediaBox' ? ` · ${l.boxSource}` : ''}
         </div>
         {l.warnings.map((w, i) => <div key={i} className="mt-0.5 text-xs text-amber-600">⚠ {w}</div>)}
+        {l.layers.some((x) => x.role === 'product') && (
+          <label className="mt-1 flex items-center gap-1.5 text-xs text-slate-500">Product
+            <select className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-1.5 py-1 text-xs text-slate-900" value={l.layer ?? ''}
+              onChange={(e) => { const layer = e.target.value || null; const base = l.name.split(' · ')[0]; updateLabel(l.id, { layer, name: layer ? `${base} · ${layer}` : base }) }}
+              title="The product layer of this artwork to print">
+              <option value="">as saved in the file</option>
+              {l.layers.filter((x) => x.role === 'product').map((x) => <option key={x.name} value={x.name}>{x.name}</option>)}
+            </select>
+          </label>
+        )}
+        {l.layers.filter((x) => x.role === 'variable').map((v) => (
+          <label key={v.name} className="mt-1 flex items-center gap-1.5 text-xs text-slate-500">
+            <span className="w-16 shrink-0 truncate" title={v.name}>{v.name}</span>
+            <input className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-1.5 py-1 text-xs text-slate-900" value={l.variables[v.name] ?? ''}
+              placeholder={v.text.trim() || 'text to print'} onChange={(e) => updateLabel(l.id, { variables: { ...l.variables, [v.name]: e.target.value } })} />
+          </label>
+        ))}
       </td>
       <td className="py-2 pr-3">
         <div className="flex items-center gap-1.5">
@@ -59,7 +76,7 @@ function Row({ l }: { l: Label }) {
           {describeWhitespace(l.whitespace)}
         </button>
         {wsOpen && (
-          <WhitespaceDialog title={`White space · ${l.name}`} path={l.path} artW={l.detectedW} artH={l.detectedH} cellW={effW(l)} cellH={effH(l)}
+          <WhitespaceDialog title={`White space · ${l.name}`} path={l.path} view={labelView(l)} artW={l.detectedW} artH={l.detectedH} cellW={effW(l)} cellH={effH(l)}
             initial={l.whitespace} onCancel={() => setWsOpen(false)}
             onSave={(whitespace) => { updateLabel(l.id, { whitespace }); setWsOpen(false) }} />
         )}
@@ -75,6 +92,7 @@ function Row({ l }: { l: Label }) {
           title={inLibrary ? 'Write this label\'s name, size, quantity and white space back to its library entry' : 'Keep this label in the library for other jobs'}>
           {inLibrary ? 'Update library' : 'Save to library'}
         </Button>
+        {l.layers.length > 0 && <Button variant="ghost" onClick={() => duplicateLabel(l.id)} title="Add this PDF again, for another product or batch">Duplicate</Button>}
         <Button variant="ghost" onClick={replace}>Replace</Button>
         <Button variant="danger" onClick={() => removeLabel(l.id)} title="Remove">✕</Button>
       </td>

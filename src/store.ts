@@ -1,8 +1,9 @@
 import { create } from 'zustand'
 import { api, errorText } from './lib/api'
-import { forgetThumbnail } from './lib/thumbs'
-import type { ExportReport, LabelInput, Layout, LibraryEntry, LibraryItem, Margins, Placement, ProjectFile, Settings, TemplateRequest } from './lib/types'
+import { forgetThumbnail, type LabelView } from './lib/thumbs'
+import type { ExportReport, LabelInput, LayerInfo, Layout, LibraryEntry, LibraryItem, LibrarySettings, LoadedJob, Margins, Placement, ProjectFile, Settings, TemplateRequest } from './lib/types'
 import { defaultSettings, withDefaults } from './lib/settings'
+import { variableNames, withVariables } from './lib/layers'
 import { noMargins } from './lib/whitespace'
 
 export interface Label {
@@ -25,6 +26,17 @@ export interface Label {
   pageCount: number
   boxSource: string
   warnings: string[]
+  /** Layered artwork: its layers, the product layer to show (null = as saved), and the text for variable layers. */
+  layers: LayerInfo[]
+  layer: string | null
+  variables: Record<string, string>
+}
+
+export const cleanVariables = (v: Record<string, string>) => Object.fromEntries(Object.entries(v).filter(([, x]) => x.trim() !== ''))
+/** What to show of layered artwork; undefined for ordinary PDFs and untouched layered ones. */
+export const labelView = (l: Label): LabelView | undefined => {
+  const texts = cleanVariables(l.variables)
+  return l.layer || Object.keys(texts).length ? { layer: l.layer, texts, variableLayers: variableNames(l.layers) } : undefined
 }
 
 export const effW = (l: Label) => l.overrideW ?? l.detectedW
@@ -46,6 +58,9 @@ export const toInput = (l: Label): LabelInput => ({
   whitespace: l.whitespace,
   path: l.path,
   name: l.name,
+  layer: l.layer,
+  texts: cleanVariables(l.variables),
+  variableLayers: variableNames(l.layers),
 })
 
 /** Everything that changes the computed layout. */
@@ -74,6 +89,9 @@ interface State {
   future: Snapshot[]
   library: LibraryItem[]
   libraryLoaded: boolean
+  /** Plugin-wide: the layer names that new artwork takes as variables. */
+  librarySettings: LibrarySettings
+  saveLibrarySettings: (variableNames: string[]) => Promise<void>
   /** Inputs of the template maker (kept while you switch tabs). */
   template: TemplateRequest
   setTemplate: (patch: Partial<TemplateRequest>) => void
@@ -84,6 +102,10 @@ interface State {
   addPaths: (paths: string[]) => Promise<void>
   replacePath: (id: number, path: string) => Promise<void>
   removeLabel: (id: number) => void
+  /** Adds the same PDF again (for another product layer or batch). */
+  duplicateLabel: (id: number) => void
+  /** Replaces the job with one sent by another program, then lays it out for preview. */
+  loadJob: (job: LoadedJob) => void
   updateLabel: (id: number, patch: Partial<Label>) => void
   setSettings: (fn: (s: Settings) => Settings) => void
   resetSettings: () => void
@@ -130,6 +152,7 @@ const labelFromLibrary = (it: LibraryItem, id: number): Label => ({
   overrideW: it.overrideW, overrideH: it.overrideH, quantity: it.quantity, canRotate: it.canRotate,
   required: it.required, maxExtra: it.maxExtra, whitespace: it.whitespace, libraryId: it.id,
   pageCount: it.pageCount, boxSource: it.boxSource, warnings: it.warnings,
+  layers: it.layers ?? [], layer: null, variables: {},
 })
 
 export const useStore = create<State>((set, get) => ({
@@ -150,6 +173,11 @@ export const useStore = create<State>((set, get) => ({
   future: [],
   library: [],
   libraryLoaded: false,
+  librarySettings: { variableNames: ['batch-date', 'batch-ref'] },
+  saveLibrarySettings: async (variableNames) => {
+    try { set({ librarySettings: await api.librarySaveSettings({ variableNames }) }) }
+    catch (e) { set({ notice: { kind: 'error', text: errorText(e) } }) }
+  },
   template: { minW: 40, maxW: 100, minH: 30, maxH: 100, whitespace: { top: 2, right: 2, bottom: 2, left: 2 } },
   setTemplate: (patch) => set((s) => ({ template: { ...s.template, ...patch } })),
 
@@ -183,6 +211,7 @@ export const useStore = create<State>((set, get) => ({
           detectedW: r.info.widthMm, detectedH: r.info.heightMm, overrideW: null, overrideH: null,
           quantity: 1, canRotate: true, required: true, maxExtra: 0, whitespace: noMargins, libraryId: null,
           pageCount: r.info.pageCount, boxSource: r.info.boxSource, warnings: r.info.warnings,
+          layers: r.info.layers ?? [], layer: null, variables: {},
         })
       }
       set((s) => ({
@@ -207,6 +236,7 @@ export const useStore = create<State>((set, get) => ({
       get().updateLabel(id, {
         path, name: r.name, detectedW: info.widthMm, detectedH: info.heightMm, overrideW: null, overrideH: null,
         pageCount: info.pageCount, boxSource: info.boxSource, warnings: info.warnings,
+        layers: info.layers ?? [], layer: null, variables: {},
       })
     } catch (e) {
       set({ notice: { kind: 'error', text: errorText(e) } })
@@ -214,6 +244,21 @@ export const useStore = create<State>((set, get) => ({
   },
 
   removeLabel: (id) => set((s) => ({ labels: s.labels.filter((l) => l.id !== id) })),
+  duplicateLabel: (id) => set((s) => {
+    const i = s.labels.findIndex((l) => l.id === id)
+    if (i < 0) return {}
+    const copy = { ...s.labels[i], id: s.nextId, variables: { ...s.labels[i].variables } }
+    return { labels: [...s.labels.slice(0, i + 1), copy, ...s.labels.slice(i + 1)], nextId: s.nextId + 1 }
+  }),
+  loadJob: (job) => {
+    let nextId = 1
+    const labels = job.labels.map((r) => ({ ...labelFromLibrary(r.item, nextId++), quantity: r.quantity, layer: r.layer, variables: r.variables, name: r.name }))
+    set((s) => ({
+      labels, nextId, settings: withDefaults(job.settings), layout: null, layoutSig: null, pinned: [], past: [], future: [], page: 0,
+      projectPath: null, copyFiles: false, tab: 'labels', notice: null, library: s.library,
+    }))
+    void get().optimize()
+  },
   updateLabel: (id, patch) => set((s) => ({ labels: s.labels.map((l) => (l.id === id ? { ...l, ...patch } : l)) })),
   setSettings: (fn) => set((s) => ({ settings: fn(s.settings) })),
   resetSettings: () => set({ settings: defaultSettings }),
@@ -332,6 +377,7 @@ export const useStore = create<State>((set, get) => ({
         id: l.id, path: l.path, name: l.name, detectedW: l.detectedW, detectedH: l.detectedH,
         overrideW: l.overrideW, overrideH: l.overrideH, quantity: l.quantity, canRotate: l.canRotate,
         required: l.required, maxExtra: l.maxExtra, whitespace: l.whitespace, libraryId: l.libraryId,
+        layer: l.layer, variables: l.variables,
       })),
     }
     set({ busy: 'project', notice: null })
@@ -367,6 +413,7 @@ export const useStore = create<State>((set, get) => ({
           required: pl.required, maxExtra: pl.maxExtra ?? 0,
           whitespace: pl.whitespace ?? noMargins, libraryId: pl.libraryId ?? null,
           pageCount: info?.pageCount ?? 1, boxSource: info?.boxSource ?? 'MediaBox', warnings: info?.warnings ?? [],
+          layers: info?.layers ?? [], layer: pl.layer ?? null, variables: pl.variables ?? {},
         }
         return l
       })
@@ -422,6 +469,7 @@ export const useStore = create<State>((set, get) => ({
     try {
       const l = await api.libraryList()
       set({ library: l.items, libraryLoaded: true, notice: l.warnings.length ? { kind: 'error', text: l.warnings.join('\n') } : get().notice })
+      set({ librarySettings: await api.librarySettings() })
     } catch { /* not running in Tauri */ }
   },
 
@@ -450,7 +498,7 @@ export const useStore = create<State>((set, get) => ({
 
   // Edits show immediately; they are written to disk shortly after the last change.
   libraryUpdate: (id, patch) => {
-    set((s) => ({ library: s.library.map((it) => (it.id === id ? { ...it, ...patch } : it)) }))
+    set((s) => ({ library: s.library.map((it) => (it.id !== id ? it : { ...it, ...patch, ...(patch.variableLayers ? withVariables(it.layers ?? [], patch.variableLayers) : {}) })) }))
     clearTimeout(pendingLibrary.get(id))
     pendingLibrary.set(id, setTimeout(async () => {
       pendingLibrary.delete(id)
@@ -488,7 +536,7 @@ export const useStore = create<State>((set, get) => ({
         library: s.library.map((it) => (it.id === id ? saved : it)),
         // Job labels read the same file: take the new size so the layout goes stale instead of cropping silently.
         labels: s.labels.map((l) => (l.libraryId === id
-          ? { ...l, detectedW: saved.detectedW, detectedH: saved.detectedH, pageCount: saved.pageCount, boxSource: saved.boxSource, warnings: saved.warnings }
+          ? { ...l, detectedW: saved.detectedW, detectedH: saved.detectedH, pageCount: saved.pageCount, boxSource: saved.boxSource, warnings: saved.warnings, layers: saved.layers ?? [] }
           : l)),
       }))
     } catch (e) { set({ notice: { kind: 'error', text: errorText(e) } }) }

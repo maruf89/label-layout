@@ -1,0 +1,8 @@
+**/node_modules
+**/target
+dist
+dist-web
+temp
+.git
+.env
+src-tauri

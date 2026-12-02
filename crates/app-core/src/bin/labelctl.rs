@@ -81,6 +81,7 @@ fn pack(args: &[String]) -> Result<(), String> {
             name: Some(r.name.clone()),
             layer: layer.clone(),
             texts: texts.clone(),
+            variable_layers: texts.keys().cloned().collect(), // a layer given text is a variable
         });
     }
 

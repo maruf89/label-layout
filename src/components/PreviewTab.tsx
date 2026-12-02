@@ -3,7 +3,7 @@ import { api } from '../lib/api'
 import { thumbnail } from '../lib/thumbs'
 import type { Mark, Placement, Violation } from '../lib/types'
 import { describeWhitespace, hasWhitespace, noMargins, outlineSegments, overhangFor, printableArea, rotateCw } from '../lib/whitespace'
-import { colorFor, effH, effW, fmt, isStale, pKey, toInput, useStore } from '../store'
+import { colorFor, effH, effW, fmt, isStale, labelView, pKey, toInput, useStore } from '../store'
 import { Button } from './ui'
 
 const PX = 4 // base pixels per millimetre (before zoom)
@@ -57,7 +57,7 @@ function Canvas() {
     let alive = true
     for (const l of labels) {
       if (!lay.placements.some((p) => p.labelId === l.id)) continue
-      thumbnail(l.path).then((u) => alive && setThumbs((t) => (t[l.id] === u ? t : { ...t, [l.id]: u }))).catch(() => {})
+      thumbnail(l.path, 720, labelView(l)).then((u) => alive && setThumbs((t) => (t[l.id] === u ? t : { ...t, [l.id]: u }))).catch(() => {})
     }
     return () => { alive = false }
   }, [usedKey, labels]) // eslint-disable-line react-hooks/exhaustive-deps

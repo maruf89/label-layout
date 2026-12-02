@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/layout-core", "crates/pdf-tools", "crates/app-core"]
+members = ["crates/layout-core", "crates/pdf-tools", "crates/app-core", "crates/web-server"]
 # src-tauri is intentionally NOT a member: it needs system WebView libraries,
 # while the three crates above build and test anywhere with plain `cargo test`.
 

@@ -32,6 +32,11 @@ pub struct ProjectLabel {
     /// The library entry this label came from, if any.
     #[serde(default)]
     pub library_id: Option<String>,
+    /// Layered artwork: the product layer to show, and the text for its variable layers.
+    #[serde(default)]
+    pub layer: Option<String>,
+    #[serde(default)]
+    pub variables: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -30,7 +30,7 @@ beforeEach(() => {
   useStore.setState({
     settings: { ...s, cut: { ...s.cut, mode: 'cropMarks', hideInMargins: false } },
     labels: [{ id: 1, path: '/a.pdf', name: 'A', detectedW: 50, detectedH: 30, overrideW: null, overrideH: null, quantity: 1, canRotate: true,
-      required: true, maxExtra: 0, pageCount: 1, boxSource: 'MediaBox', warnings: [], whitespace: { top: 2, right: 2, bottom: 2, left: 2 } } as never],
+      required: true, maxExtra: 0, pageCount: 1, boxSource: 'MediaBox', warnings: [], whitespace: { top: 2, right: 2, bottom: 2, left: 2 }, layers: [], layer: null, variables: {} } as never],
     layout: {
       // made by an earlier Optimize, when marks were not hidden
       marks: [{ page: 0, x1: 0, y1: 20, x2: 40, y2: 20 }], usable: { x: 5, y: 5, w: 200, h: 287 }, gapX: 2, gapY: 2, pages: 1,

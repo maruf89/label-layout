@@ -29,6 +29,18 @@ async fn library_list(app: tauri::AppHandle) -> Result<LibraryList, String> {
 }
 
 #[tauri::command]
+async fn library_settings(app: tauri::AppHandle) -> Result<app_core::library::LibrarySettings, String> {
+    let dir = library_dir(&app)?;
+    blocking(move || app_core::library::settings(&dir)).await
+}
+
+#[tauri::command]
+async fn library_save_settings(app: tauri::AppHandle, settings: app_core::library::LibrarySettings) -> Result<app_core::library::LibrarySettings, String> {
+    let dir = library_dir(&app)?;
+    blocking(move || app_core::library::save_settings(&dir, settings)).await?
+}
+
+#[tauri::command]
 async fn library_add(app: tauri::AppHandle, paths: Vec<String>) -> Result<AddReport, String> {
     let dir = library_dir(&app)?;
     blocking(move || app_core::library::add(&dir, &paths)).await?
@@ -82,6 +94,12 @@ async fn optimize(labels: Vec<LabelInput>, settings: Settings) -> Result<Layout,
     tauri::async_runtime::spawn_blocking(move || app_core::optimize(&labels, &settings))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// One label as it will print (chosen layer, variables filled in), for the previews.
+#[tauri::command]
+async fn preview_label(path: String, layer: Option<String>, texts: std::collections::BTreeMap<String, String>, variable_layers: Option<Vec<String>>) -> Result<Response, String> {
+    blocking(move || app_core::job::preview_label(&path, layer, texts, variable_layers.unwrap_or_default())).await?.map(Response::new)
 }
 
 #[tauri::command]
@@ -177,9 +195,9 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            inspect_pdfs, read_pdf_bytes, optimize, export_pdf, reoptimize, check_layout, save_project, load_project,
+            inspect_pdfs, read_pdf_bytes, preview_label, optimize, export_pdf, reoptimize, check_layout, save_project, load_project,
             list_presets, save_preset, load_preset, delete_preset, write_png,
-            recommend_templates, write_svg, library_list, library_add, library_update, library_remove, library_replace, library_bulk_tags
+            recommend_templates, write_svg, library_list, library_settings, library_save_settings, library_add, library_update, library_remove, library_replace, library_bulk_tags
         ])
         .run(tauri::generate_context!())
         .expect("error while running Label Layout");

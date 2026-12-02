@@ -1,0 +1,18 @@
+# HTTPS in front of the web version. Change the name, then:
+#   sudo cp this file /etc/nginx/sites-available/labels
+#   sudo ln -s /etc/nginx/sites-available/labels /etc/nginx/sites-enabled/
+#   sudo nginx -t && sudo systemctl reload nginx
+#   sudo certbot --nginx -d labels.example.com      (adds the certificate and the redirect to HTTPS)
+server {
+  listen 80;
+  server_name labels.example.com;
+
+  location / {
+    proxy_pass http://127.0.0.1:8090;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    client_max_body_size 100m;
+    proxy_read_timeout 120s;
+  }
+}

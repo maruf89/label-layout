@@ -23,6 +23,9 @@ pub struct LabelInput {
     /// Layered artwork: new text per text layer (e.g. batch-date).
     #[serde(default)]
     pub texts: BTreeMap<String, String>,
+    /// Layered artwork: its layers chosen as variables.
+    #[serde(default)]
+    pub variable_layers: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -149,7 +152,7 @@ pub fn export(req: &ExportRequest) -> Result<ExportReport, String> {
         if let (Ok(a), Ok(b)) = (std::fs::canonicalize(p), std::fs::canonicalize(&out)) {
             if a == b { return Err("The export would overwrite one of your source label PDFs. Choose a different file name.".into()); }
         }
-        labels.push(ComposeLabel { id: l.spec.id, path: PathBuf::from(p), cell_w_mm: l.spec.width, cell_h_mm: l.spec.height, layer: l.layer.clone(), texts: l.texts.clone() });
+        labels.push(ComposeLabel { id: l.spec.id, path: PathBuf::from(p), cell_w_mm: l.spec.width, cell_h_mm: l.spec.height, layer: l.layer.clone(), texts: l.texts.clone(), variable_layers: l.variable_layers.iter().cloned().collect() });
     }
     // Marks come from the same function the preview and the validator use.
     let mut all_marks = layout_core::cuts::marks(&req.placements, &req.settings);
@@ -177,6 +180,7 @@ pub fn export(req: &ExportRequest) -> Result<ExportReport, String> {
     pdf_tools::compose(&input, &out).map_err(|e| e.to_string())
 }
 
+pub mod job;
 pub mod library;
 pub mod presets;
 pub mod project;

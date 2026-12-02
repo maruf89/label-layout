@@ -6,4 +6,7 @@ src-tauri/gen
 *.log
 .DS_Store
 temp/
+dist-web
+.env
+/data
 graft/

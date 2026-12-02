@@ -136,3 +136,8 @@ Every returned layout passes the validator; a failure is reported as an internal
 - Overriding a label's size centres and **crops** the artwork to the new size; it never scales.
 - The preview draws labels from PDF.js thumbnails at their exact exported positions and sizes; the artwork in the preview is a raster image, the exported PDF is not.
 - No cutting marks, bleed, presets or saved projects yet (Phase 2).
+
+## Web version
+
+The same app in a browser, for your own server: `cp .env.example .env`, set a password,
+`docker compose up -d --build`. See [deploy/README.md](deploy/README.md) for HTTPS and security.

@@ -14,6 +14,8 @@ npm run typecheck                      # tsc --noEmit
 npm test                               # vitest: store, listeners, dialogs (src/**/*.test.ts[x])
 npm run tauri dev                      # run the app
 npm run tauri build                    # installer for the current OS
+npm run build:web                      # screens for the web version (then: cargo run -p web-server, needs LABEL_PASSWORD)
+docker compose up -d --build           # web version in a container, see deploy/README.md
 cd src-tauri && cargo check            # compile the Tauri shell (needs OS WebView libs)
 cargo run --release -p app-core --bin labelctl -- pack out.pdf samples/product-a-60x40mm.pdf:30 samples/product-c-40x30mm.pdf:50
 cargo run -p pdf-tools --example make_samples -- samples   # regenerate sample PDFs
@@ -27,6 +29,8 @@ Run `cargo test --workspace`, `npm test` and `npm run typecheck` before calling 
 - `crates/pdf-tools` – `geometry.rs` (page boxes, /Rotate, /UserUnit → mm), `compose.rs` (Form XObject export + `verify_export`), `testutil.rs` (generates vector test PDFs, with an optional orientation marker). Tests: `tests/pdf.rs`.
 - `crates/app-core` – `inspect`, `optimize`, `export` used by both Tauri and the `labelctl` CLI; `project.rs`, `presets.rs`, and `library.rs` (label library in the app data dir: `library.json` + a private PDF copy per entry in `files/`).
 - `src-tauri` – **separate cargo workspace** (its `Cargo.toml` has an empty `[workspace]`), so the core crates test without WebView libraries. Commands: `inspect_pdfs`, `read_pdf_bytes`, `optimize`, `export_pdf`.
+- `crates/app-core/src/job.rs` – a job as another program describes it (artwork id + SKU + variables) and `preview_label`. `pdf-tools/layers.rs` holds the layer vocabulary (see `docs/PLUGIN.md`): constants (`visible`/`hidden`) are fixed, which other layers are variables is chosen **per artwork** (`LibraryEntry.variable_layers`, defaulted from the plugin-wide `library::settings`), the rest are products/SKUs. A label carries `variable_layers` so compose can hide unfilled variables.
+- `crates/web-server` – the web version (axum), two sides on two ports: `public.rs` (screens + browser calls, session by one-time link or password, relative-address friendly so it can be mounted at any path) and `private.rs` (`/v1` backend API behind a key, own port, never proxied); `state.rs` shared; `commands.rs` the same commands as `src-tauri`. `plugin/` holds the single-file client (`client.mjs`) and page helper (`embed.js`) a host copies; `docs/PLUGIN.md` is the contract.  **Add every new command to both shells**, and confine every client path with `commands::within`. `src/web/` replaces the Tauri JS APIs when built with `--mode web` (`vite.config.ts`).
 - `src/` – `store.ts` (zustand, all app state incl. library and undo/redo history), `lib/types.ts` (mirrors Rust JSON), `lib/api.ts` (invoke wrappers), `lib/thumbs.ts` (PDF.js), `lib/templateSvg.ts` (SVG label template + sheet layout), `lib/settings.ts` (defaults), `lib/whitespace.ts` (white-space helpers, mirrors the Rust overhang maths; artwork-edge detection), `components/*Tab.tsx` (Labels, Library, Settings, Preview), `LibraryPicker.tsx`, `WhitespaceEditor.tsx`, `ExportDialog.tsx`.
 
 ## Invariants (do not break)
