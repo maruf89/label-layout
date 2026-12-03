@@ -99,10 +99,10 @@ fn name_of(doc: &Document, id: ObjectId) -> String {
 /// The layers to switch off. Without a selected product or variables this is the file's own
 /// choice. Otherwise the vocabulary decides (see the module notes); with a product selected,
 /// every other product layer is off, and without one they keep the file's own state.
-pub(crate) fn hidden_for(doc: &Document, resources: Option<&Object>, selected: Option<&str>, texts: &BTreeMap<String, String>, variables: &BTreeSet<String>)
+pub(crate) fn hidden_for(doc: &Document, resources: Option<&Object>, selected: Option<&str>, texts: &BTreeMap<String, String>, variables: &BTreeSet<String>, show_samples: bool)
     -> Result<BTreeSet<ObjectId>, PdfError> {
     let (all, default_hidden) = layers(doc);
-    if selected.is_none() && texts.is_empty() { return Ok(default_hidden); }
+    if selected.is_none() && texts.is_empty() && !show_samples { return Ok(default_hidden); }
     if let Some(selected) = selected {
         let used: BTreeSet<String> = properties(doc, resources).iter().map(|(_, id)| name_of(doc, *id)).collect();
         for want in [selected, ALWAYS_ON] {
@@ -119,7 +119,7 @@ pub(crate) fn hidden_for(doc: &Document, resources: Option<&Object>, selected: O
             ALWAYS_ON => false,
             ALWAYS_OFF => true,
             _ if texts.contains_key(owner) => false,
-            _ if variables.contains(owner) => true,
+            _ if variables.contains(owner) => !show_samples,
             _ => match selected { Some(s) => name != s, None => default_hidden.contains(id) },
         }
     }).collect())

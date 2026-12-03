@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import type { LibrarySettings, LoadedJob, AddReport, Analysis, ExportReport, ExportRequest, InspectResult, LabelInput, Layout, LibraryEntry, LibraryItem, LibraryList, LoadResult, Placement, ProjectFile, SaveResult, Settings, TemplateReport, TemplateRequest } from './types'
+import type { DefaultPreset, LibrarySettings, LoadedJob, AddReport, Analysis, ExportReport, ExportRequest, InspectResult, LabelInput, Layout, LibraryEntry, LibraryItem, LibraryList, LoadResult, Placement, ProjectFile, SaveResult, Settings, TemplateReport, TemplateRequest } from './types'
 
 export const inTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 
@@ -18,6 +18,8 @@ export const api = {
   savePreset: (name: string, settings: Settings) => invoke<string>('save_preset', { name, settings }),
   loadPreset: (name: string) => invoke<Settings>('load_preset', { name }),
   deletePreset: (name: string) => invoke<void>('delete_preset', { name }),
+  defaultPreset: () => invoke<DefaultPreset | null>('default_preset'),
+  setDefaultPreset: (name: string | null) => invoke<void>('set_default_preset', { name }),
   libraryList: () => invoke<LibraryList>('library_list'),
   librarySettings: () => invoke<LibrarySettings>('library_settings'),
   librarySaveSettings: (settings: LibrarySettings) => invoke<LibrarySettings>('library_save_settings', { settings }),

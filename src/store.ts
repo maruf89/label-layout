@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import { api, errorText } from './lib/api'
+import { api, errorText, inTauri } from './lib/api'
+import { isWeb } from './lib/platform'
 import { forgetThumbnail, type LabelView } from './lib/thumbs'
 import type { ExportReport, LabelInput, LayerInfo, Layout, LibraryEntry, LibraryItem, LibrarySettings, LoadedJob, Margins, Placement, ProjectFile, Settings, TemplateRequest } from './lib/types'
 import { defaultSettings, withDefaults } from './lib/settings'
@@ -115,6 +116,12 @@ interface State {
   updateLabel: (id: number, patch: Partial<Label>) => void
   setSettings: (fn: (s: Settings) => Settings) => void
   resetSettings: () => void
+  /** The preset the screens and new projects start with. */
+  defaultPreset: string | null
+  defaultSettings: Settings
+  /** At start: reads the default preset and applies it unless something else has set the settings. */
+  applyDefaultPreset: () => Promise<void>
+  clearDefaultPreset: () => Promise<void>
   optimize: () => Promise<void>
   exportPdf: (outputPath: string, includeSummary: boolean) => Promise<ExportReport | null>
 
@@ -275,6 +282,25 @@ export const useStore = create<State>((set, get) => ({
   updateLabel: (id, patch) => set((s) => ({ labels: s.labels.map((l) => (l.id === id ? { ...l, ...patch } : l)) })),
   setSettings: (fn) => set((s) => ({ settings: fn(s.settings) })),
   resetSettings: () => set({ settings: defaultSettings }),
+  defaultPreset: null,
+  defaultSettings,
+  applyDefaultPreset: async () => {
+    const before = get().settings
+    try {
+      const d = await api.defaultPreset()
+      const start = d ? withDefaults(d.settings) : defaultSettings
+      // a job or project that arrived while we were asking keeps its own settings
+      set((s) => ({ defaultPreset: d?.name ?? null, defaultSettings: start, settings: s.settings === before && before === defaultSettings ? start : s.settings }))
+    } catch (e) {
+      if (inTauri() || isWeb) set({ notice: { kind: 'error', text: errorText(e) } })
+    }
+  },
+  clearDefaultPreset: async () => {
+    try {
+      await api.setDefaultPreset(null)
+      set({ defaultPreset: null, defaultSettings })
+    } catch (e) { set({ notice: { kind: 'error', text: errorText(e) } }) }
+  },
 
   optimize: async () => {
     const { labels, settings } = get()
@@ -454,7 +480,7 @@ export const useStore = create<State>((set, get) => ({
   },
 
   newProject: () => set({
-    labels: [], settings: defaultSettings, layout: null, layoutSig: null, pinned: [], past: [], future: [], page: 0,
+    labels: [], settings: get().defaultSettings, layout: null, layoutSig: null, pinned: [], past: [], future: [], page: 0,
     projectPath: null, copyFiles: false, nextId: 1, tab: 'labels', notice: null, jobId: null,
   }),
 
@@ -466,15 +492,23 @@ export const useStore = create<State>((set, get) => ({
       const saved = await api.savePreset(name, get().settings)
       set({ notice: { kind: 'info', text: `Preset "${saved}" saved.` } })
       await get().refreshPresets()
+      // saving over the default changes what new projects start with
+      if (saved === get().defaultPreset) set({ defaultSettings: get().settings })
     } catch (e) { set({ notice: { kind: 'error', text: errorText(e) } }) }
   },
   loadPreset: async (name) => {
     try {
-      set({ settings: withDefaults(await api.loadPreset(name)), notice: { kind: 'info', text: `Preset "${name}" loaded.` } })
+      const settings = withDefaults(await api.loadPreset(name))
+      set({ settings })
+      await api.setDefaultPreset(name)
+      set({ defaultPreset: name, defaultSettings: settings, notice: { kind: 'info', text: `Preset "${name}" loaded. It will be used from now on.` } })
     } catch (e) { set({ notice: { kind: 'error', text: errorText(e) } }) }
   },
   deletePreset: async (name) => {
-    try { await api.deletePreset(name); await get().refreshPresets() }
+    try {
+      await api.deletePreset(name); await get().refreshPresets()
+      if (name === get().defaultPreset) set({ defaultPreset: null, defaultSettings })
+    }
     catch (e) { set({ notice: { kind: 'error', text: errorText(e) } }) }
   },
 

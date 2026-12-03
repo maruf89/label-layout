@@ -7,6 +7,8 @@ use crate::results;
 use crate::state::{bad, blocking, random_hex, same, store, Name, Shared};
 use app_core::job::{self, Job};
 use app_core::library::{self, LibraryEntry, LibraryItem};
+use app_core::presets;
+use layout_core::Settings;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, Request, State};
 use axum::http::{header, StatusCode};
@@ -25,6 +27,9 @@ pub fn router(shared: Arc<Shared>) -> Router {
     Router::new()
         .route("/v1/info", get(info))
         .route("/v1/settings", get(settings).put(save_settings))
+        .route("/v1/presets", get(presets_list))
+        .route("/v1/presets/{name}", get(preset).put(save_preset).delete(delete_preset))
+        .route("/v1/default-preset", put(default_preset))
         .route("/v1/artwork", get(list).post(add))
         .route("/v1/artwork/{id}", put(replace))
         .route("/v1/artwork/{id}/skus", put(skus))
@@ -54,7 +59,7 @@ async fn info(State(s): State<Arc<Shared>>) -> Response {
         "version": env!("CARGO_PKG_VERSION"),
         "api": API_VERSION,
         // additions a caller can test for; `api` only changes when something existing changes meaning
-        "features": ["fillers", "skuSessions", "jobResults", "preview"],
+        "features": ["fillers", "skuSessions", "jobResults", "preview", "presets"],
         // constants are fixed; which other layers are variables is chosen per artwork, starting from `settings.variableNames`
         "vocabulary": {
             "constants": { pdf_tools::ALWAYS_SHOWN: "always shown", pdf_tools::NEVER_SHOWN: "never shown" },
@@ -69,6 +74,38 @@ async fn settings(State(s): State<Arc<Shared>>) -> Response { Json(library::sett
 
 async fn save_settings(State(s): State<Arc<Shared>>, Json(new): Json<library::LibrarySettings>) -> Response {
     match blocking(move || library::save_settings(&s.dirs.library(), new)).await { Ok(v) => Json(v).into_response(), Err(e) => bad(e) }
+}
+
+/// Sheet settings saved by name, and which one is the default.
+async fn presets_list(State(s): State<Arc<Shared>>) -> Response {
+    reply(blocking(move || {
+        let dir = s.dirs.presets();
+        Ok(serde_json::json!({ "presets": presets::list(&dir), "default": presets::default_preset(&dir)?.map(|d| d.name) }))
+    }).await)
+}
+
+async fn preset(State(s): State<Arc<Shared>>, UrlPath(name): UrlPath<String>) -> Response {
+    reply(blocking(move || presets::load(&s.dirs.presets(), &name)).await)
+}
+
+/// Saves under the name (cleaned of unusual characters); answers with the name used.
+async fn save_preset(State(s): State<Arc<Shared>>, UrlPath(name): UrlPath<String>, Json(new): Json<Settings>) -> Response {
+    reply(blocking(move || presets::save(&s.dirs.presets(), &name, &new).map(|name| serde_json::json!({ "name": name }))).await)
+}
+
+async fn delete_preset(State(s): State<Arc<Shared>>, UrlPath(name): UrlPath<String>) -> Response {
+    reply(blocking(move || presets::delete(&s.dirs.presets(), &name).map(|_| serde_json::json!({}))).await)
+}
+
+#[derive(serde::Deserialize)]
+struct DefaultName { name: Option<String> }
+
+async fn default_preset(State(s): State<Arc<Shared>>, Json(d): Json<DefaultName>) -> Response {
+    reply(blocking(move || presets::set_default(&s.dirs.presets(), d.name.as_deref()).map(|_| serde_json::json!({ "default": d.name }))).await)
+}
+
+fn reply<T: serde::Serialize>(done: Result<T, String>) -> Response {
+    match done { Ok(v) => Json(v).into_response(), Err(e) => bad(e) }
 }
 
 /// Chooses which layers of the artwork are variables: `["batch-date", "batch-ref"]`. Layers that are reserved or hold no live text are ignored.
@@ -167,8 +204,7 @@ async fn preview(State(s): State<Arc<Shared>>, Query(q): Query<PreviewQuery>) ->
             .ok_or("This artwork is not in the library.")?;
         let entry = &item.entry;
         let layer = library::layer_for_sku(entry, &q.sku)?;
-        let texts = entry.layers.iter().filter(|l| entry.variable_layers.contains(&l.name)).map(|l| (l.name.clone(), l.text.clone())).collect();
-        job::preview_label(&item.path, Some(layer), texts, entry.variable_layers.clone())
+        job::preview_sample(&item.path, Some(layer), entry.variable_layers.clone())
     }).await;
     match done { Ok(pdf) => ([(header::CONTENT_TYPE, "application/pdf")], pdf).into_response(), Err(e) => bad(e) }
 }

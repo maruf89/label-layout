@@ -29,13 +29,13 @@ function MarginGrid({ value, onChange }: { value: Margins; onChange: (m: Margins
 }
 
 function Presets() {
-  const { presets, refreshPresets, savePreset, loadPreset, deletePreset } = useStore()
+  const { presets, refreshPresets, savePreset, loadPreset, deletePreset, defaultPreset, clearDefaultPreset } = useStore()
   const [chosen, setChosen] = useState('')
   const [name, setName] = useState('')
   useEffect(() => { void refreshPresets() }, [refreshPresets])
   useEffect(() => { if (chosen && !presets.includes(chosen)) setChosen('') }, [presets, chosen])
   return (
-    <Section title="Presets" hint="Save the current settings under a name and reuse them in any project.">
+    <Section title="Presets" hint="Save the current settings under a name. The preset you load stays in use: the app starts with it next time.">
       <div className="flex flex-wrap items-center gap-2">
         <select value={chosen} onChange={(e) => setChosen(e.target.value)} className="min-w-[200px] rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm">
           <option value="">{presets.length ? 'Choose a preset…' : 'No presets saved yet'}</option>
@@ -49,6 +49,12 @@ function Presets() {
           className="w-44 rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
         <Button onClick={() => { void savePreset(name); setName('') }} disabled={!name.trim()}>Save current settings</Button>
       </div>
+      {defaultPreset && (
+        <div className="mt-2 flex items-center gap-2 text-sm text-slate-600">
+          <span>Starts with “{defaultPreset}”.</span>
+          <Button variant="ghost" onClick={() => void clearDefaultPreset()}>Use built-in settings instead</Button>
+        </div>
+      )}
     </Section>
   )
 }

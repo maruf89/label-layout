@@ -98,3 +98,11 @@ test('job results and previews use the documented routes', async () => {
   assert.deepEqual(calls.map((c) => `${c.method} ${c.url.replace('http://label-layout:8091', '')}`), ['GET /v1/jobs/a%2Fb', 'GET /v1/preview?artwork=a1&sku=x%20y'])
   assert.ok(Buffer.isBuffer(pdf))
 })
+
+test('presets use the documented routes', async () => {
+  const { calls, client } = fake(() => json({}))
+  await client.presets(); await client.preset('a b'); await client.savePreset('a b', { bleed: 1 }); await client.deletePreset('a b'); await client.setDefaultPreset(null)
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.url.replace('http://label-layout:8091', '')}`),
+    ['GET /v1/presets', 'GET /v1/presets/a%20b', 'PUT /v1/presets/a%20b', 'DELETE /v1/presets/a%20b', 'PUT /v1/default-preset'])
+  assert.equal(calls[4].body, '{"name":null}')
+})

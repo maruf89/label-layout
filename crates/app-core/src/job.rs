@@ -114,7 +114,7 @@ pub fn settings(presets_dir: &Path, job: &Job) -> Result<Settings, String> {
     let mut s = match (&job.settings, &job.preset) {
         (Some(s), _) => s.clone(),
         (None, Some(name)) => crate::presets::load(presets_dir, name)?,
-        (None, None) => Settings::default(),
+        (None, None) => crate::presets::default_preset(presets_dir)?.map(|d| d.settings).unwrap_or_default(),
     };
     if let Some(fill) = job.fill {
         s.fill_leftover = !matches!(fill, Fill::Off);
@@ -160,13 +160,23 @@ pub fn print(library_dir: &Path, presets_dir: &Path, job: &Job) -> Result<(Vec<u
 /// One label of the artwork as it will print (chosen layer, variables filled in), as a PDF the
 /// size of the label. The preview in the screens is made from this, so it shows what prints.
 pub fn preview_label(path: &str, layer: Option<String>, texts: BTreeMap<String, String>, variable_layers: Vec<String>) -> Result<Vec<u8>, String> {
+    one_label(path, layer, texts, variable_layers, false)
+}
+
+/// The same with every variable showing the sample text already in the artwork, which is left
+/// untouched: re-typing it would lose accented letters and the designer's letter spacing.
+pub fn preview_sample(path: &str, layer: Option<String>, variable_layers: Vec<String>) -> Result<Vec<u8>, String> {
+    one_label(path, layer, BTreeMap::new(), variable_layers, true)
+}
+
+fn one_label(path: &str, layer: Option<String>, texts: BTreeMap<String, String>, variable_layers: Vec<String>, show_samples: bool) -> Result<Vec<u8>, String> {
     use pdf_tools::{compose, ComposeInput, ComposeLabel, PlacementIn};
     let info = pdf_tools::inspect_file(Path::new(path)).map_err(|e| e.to_string())?;
     let (w, h) = (info.width_mm, info.height_mm);
     let out = temp("preview");
     let input = ComposeInput {
         sheet_w_mm: w, sheet_h_mm: h, pages: 1,
-        labels: vec![ComposeLabel { id: 1, path: PathBuf::from(path), cell_w_mm: w, cell_h_mm: h, layer, texts, variable_layers: variable_layers.into_iter().collect() }],
+        labels: vec![ComposeLabel { id: 1, path: PathBuf::from(path), cell_w_mm: w, cell_h_mm: h, layer, texts, variable_layers: variable_layers.into_iter().collect(), show_samples }],
         placements: vec![PlacementIn { label_id: 1, page: 0, x: 0.0, y: 0.0, w, h, rotated: false }],
         ..Default::default()
     };

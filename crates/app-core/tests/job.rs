@@ -173,3 +173,24 @@ fn the_fields_are_optional_and_named_as_documented() {
     assert!(j.labels[0].optional && j.labels[0].max_extra == 3 && matches!(j.fill, Some(Fill::BestFit)));
     assert!(serde_json::from_str::<Job>(r#"{"labels":[],"fill":"most"}"#).is_err());
 }
+
+/// Sample text is shown as the artwork has it: re-typing it failed on accented letters.
+#[test]
+fn a_sample_preview_leaves_the_artwork_text_alone() {
+    let d = dir("sample");
+    let src = d.join("accent.pdf");
+    let mut doc = make_layered_label_pdf("0123456789-/LOT");
+    for object in doc.objects.values_mut() {
+        let Ok(stream) = object.as_stream_mut() else { continue };
+        let at = stream.content.windows(11).position(|w| w == b"00/00/0000 ");
+        if let Some(at) = at { stream.content[at..at + 2].copy_from_slice(&[0xE9, 0xE9]); }
+    }
+    doc.save(&src).unwrap();
+    // the old way, re-typing the sample as read from the file, is refused
+    let read = pdf_tools::inspect_file_with(&src, &["batch-date".to_string()].into()).unwrap().layers;
+    let sample = read.iter().find(|l| l.name == "batch-date").unwrap().text.clone();
+    let retyped = job::preview_label(&src.to_string_lossy(), Some("sku-a".into()), [("batch-date".to_string(), sample)].into(), vec!["batch-date".into()]);
+    assert!(retyped.unwrap_err().contains("missing"));
+    let pdf = job::preview_sample(&src.to_string_lossy(), Some("sku-a".into()), vec!["batch-date".into(), "batch-ref".into()]).unwrap();
+    assert!(pdf.starts_with(b"%PDF-"));
+}

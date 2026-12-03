@@ -38,8 +38,33 @@ pub fn load(dir: &Path, name: &str) -> Result<Settings, String> {
     serde_json::from_str(&text).map_err(|e| format!("The preset \"{name}\" is damaged: {e}"))
 }
 
+/// The preset the screens start with, and that jobs naming no settings use.
+#[derive(serde::Serialize)]
+pub struct DefaultPreset { pub name: String, pub settings: Settings }
+
+/// Not `.json`, so it is never listed as a preset.
+const DEFAULT: &str = "default-preset";
+
+pub fn default_preset(dir: &Path) -> Result<Option<DefaultPreset>, String> {
+    let Ok(name) = std::fs::read_to_string(dir.join(DEFAULT)) else { return Ok(None) };
+    if !file(dir, &name)?.exists() { return Ok(None) }
+    Ok(Some(DefaultPreset { settings: load(dir, &name)?, name }))
+}
+
+/// `None` goes back to the built-in settings.
+pub fn set_default(dir: &Path, name: Option<&str>) -> Result<(), String> {
+    let Some(name) = name else { return remove(&dir.join(DEFAULT)) };
+    load(dir, name)?; // only a preset that can be read
+    crate::library::write_atomic(&dir.join(DEFAULT), clean(name)?.as_bytes())
+}
+
 pub fn delete(dir: &Path, name: &str) -> Result<(), String> {
-    let path = file(dir, name)?;
+    // a later preset with the same name must not silently become the default
+    if std::fs::read_to_string(dir.join(DEFAULT)).ok() == Some(clean(name)?) { set_default(dir, None)?; }
+    remove(&file(dir, name)?)
+}
+
+fn remove(path: &Path) -> Result<(), String> {
     match std::fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

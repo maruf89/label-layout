@@ -42,6 +42,13 @@ export function createClient({ url, key, fetch = globalThis.fetch }) {
     /** Plugin-wide settings: `{ variableNames }`, the layer names that new artwork starts with as variables. */
     settings: async () => (await call('GET', '/v1/settings')).json(),
     setSettings: async (settings) => (await call('PUT', '/v1/settings', { json: settings })).json(),
+    /** Saved sheet settings: `{ presets: [name], default: name | null }`. Feature `presets`. */
+    presets: async () => (await call('GET', '/v1/presets')).json(),
+    preset: async (name) => (await call('GET', `/v1/presets/${encodeURIComponent(name)}`)).json(),
+    savePreset: async (name, settings) => (await call('PUT', `/v1/presets/${encodeURIComponent(name)}`, { json: settings })).json(),
+    deletePreset: async (name) => (await call('DELETE', `/v1/presets/${encodeURIComponent(name)}`)).json(),
+    /** The preset the screens start with and jobs without settings use; `null` for the built-in ones. */
+    setDefaultPreset: async (name) => (await call('PUT', '/v1/default-preset', { json: { name } })).json(),
     /** Prints a job headless: `{ pdf: Buffer, pages, labels }`. Throws a LabelLayoutError with a sentence for the user when it cannot. */
     print: async (job) => {
       const res = await call('POST', '/v1/print', { json: job })

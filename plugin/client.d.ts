@@ -44,7 +44,7 @@ export interface JobResult {
 export interface PluginSettings { variableNames: string[] }
 export interface PluginInfo {
   name: string; version: string; api: number
-  /** Additions to test for (absent on older versions): `fillers`, `skuSessions`, `jobResults`, `preview`. */
+  /** Additions to test for (absent on older versions): `fillers`, `skuSessions`, `jobResults`, `preview`, `presets`. */
   features?: string[]
   /** Constants are fixed layer names; every other layer is a variable (if chosen) or a product. */
   vocabulary: { constants: Record<string, string>; captionSuffix: string }
@@ -60,6 +60,11 @@ export interface Client {
   setVariables(id: string, names: string[]): Promise<Artwork>
   settings(): Promise<PluginSettings>
   setSettings(settings: PluginSettings): Promise<PluginSettings>
+  presets(): Promise<{ presets: string[]; default: string | null }>
+  preset(name: string): Promise<Record<string, unknown>>
+  savePreset(name: string, settings: unknown): Promise<{ name: string }>
+  deletePreset(name: string): Promise<unknown>
+  setDefaultPreset(name: string | null): Promise<{ default: string | null }>
   print(job: Job): Promise<{ pdf: Buffer; pages: number; labels: number }>
   openJob(job: Job): Promise<{ id: string; url: string }>
   openScreens(opts?: { sku?: string }): Promise<{ url: string }>

@@ -121,6 +121,8 @@ pub fn call(d: &Dirs, embed_origins: &[String], cmd: &str, a: &Value) -> Result<
         "list_presets" => out(presets::list(&d.presets())),
         "save_preset" => out(presets::save(&d.presets(), &arg::<String>(a, "name")?, &arg::<Settings>(a, "settings")?)?),
         "load_preset" => out(presets::load(&d.presets(), &arg::<String>(a, "name")?)?),
+        "default_preset" => out(presets::default_preset(&d.presets())?),
+        "set_default_preset" => out(presets::set_default(&d.presets(), arg::<Option<String>>(a, "name")?.as_deref())?),
         "delete_preset" => out(presets::delete(&d.presets(), &arg::<String>(a, "name")?)?),
         "library_list" => out(library::list(&d.library())),
         "library_settings" => out(library::settings(&d.library())),

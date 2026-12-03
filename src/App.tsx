@@ -20,7 +20,7 @@ const TABS: { id: Tab; label: string }[] = [
 ]
 
 export default function App() {
-  const { tab, setTab, labels, layout, busy, optimize, notice, setNotice, projectPath, copyFiles, saveProject, openProject, newProject, refreshLibrary } = useStore()
+  const { tab, setTab, labels, layout, busy, optimize, notice, setNotice, projectPath, copyFiles, saveProject, openProject, newProject, refreshLibrary, applyDefaultPreset } = useStore()
   const stale = useStore(isStale)
   const [exporting, setExporting] = useState(false)
   const [askCopy, setAskCopy] = useState<string | null>(null)
@@ -39,6 +39,7 @@ export default function App() {
     if (typeof f === 'string') await openProject(f)
   }
   useEffect(() => { void refreshLibrary() }, [refreshLibrary])
+  useEffect(() => { void applyDefaultPreset() }, [applyDefaultPreset])
   // Another program can open this page with ?job=<id> (load that job and show its preview) or
   // ?sku=<sku> (show the library at the artwork for it).
   useEffect(() => {

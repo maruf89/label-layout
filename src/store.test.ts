@@ -12,6 +12,10 @@ vi.mock('./lib/api', () => ({
     }),
     optimize: vi.fn(async () => ({})),
     exportPdf: vi.fn(async () => ({})),
+    defaultPreset: vi.fn(async () => null),
+    setDefaultPreset: vi.fn(async () => {}),
+    loadPreset: vi.fn(async () => ({ spacingX: 7 })),
+    loadProject: vi.fn(async () => { throw 'Cannot open.' }),
     libraryRemove: vi.fn(async () => {}),
     libraryUpdate: vi.fn(async (e: unknown) => e),
     libraryReplace: vi.fn(async (id: string) => ({
@@ -174,5 +178,29 @@ describe('exports are tied to the job the screens opened for', () => {
     expect(vi.mocked(api.exportPdf).mock.calls[0][1]).toBe('j7')
     useStore.getState().newProject()
     expect(useStore.getState().jobId).toBeNull()
+  })
+})
+
+describe('the default preset', () => {
+  it('is set by loading a preset, and is what a new project and the next start use', async () => {
+    await useStore.getState().loadPreset('Wide')
+    expect(api.setDefaultPreset).toHaveBeenCalledWith('Wide')
+    useStore.getState().resetSettings()
+    useStore.getState().newProject()
+    expect(useStore.getState().settings.spacingX).toBe(7)
+    useStore.getState().resetSettings()
+    vi.mocked(api.defaultPreset).mockResolvedValueOnce({ name: 'Wide', settings: { spacingX: 9 } } as never)
+    await useStore.getState().applyDefaultPreset()
+    expect(useStore.getState().settings.spacingX).toBe(9)
+  })
+
+  it('does not replace the settings of a job that arrived first', async () => {
+    useStore.getState().resetSettings()
+    vi.mocked(api.defaultPreset).mockImplementationOnce(async () => {
+      useStore.setState((s) => ({ settings: { ...s.settings, spacingX: 3 } }))
+      return { name: 'Wide', settings: { spacingX: 9 } } as never
+    })
+    await useStore.getState().applyDefaultPreset()
+    expect(useStore.getState().settings.spacingX).toBe(3)
   })
 })

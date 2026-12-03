@@ -198,7 +198,7 @@ async fn the_private_api_is_a_separate_side_that_needs_its_key() {
     let (_, _, info) = private(&r, "GET", "/v1/info", KEY, "x", vec![]).await;
     let info: Value = serde_json::from_slice(&info).unwrap();
     assert_eq!((info["name"].clone(), info["api"].clone()), (json!("label-layout"), json!(1)));
-    assert_eq!(info["features"], json!(["fillers", "skuSessions", "jobResults", "preview"]));
+    assert_eq!(info["features"], json!(["fillers", "skuSessions", "jobResults", "preview", "presets"]));
     assert_eq!(info["vocabulary"]["constants"], json!({ "visible": "always shown", "hidden": "never shown" }));
     assert_eq!(info["vocabulary"]["captionSuffix"], "-label");
     assert_eq!(info["settings"]["variableNames"], json!(["batch-date", "batch-ref"]), "the defaults, until set");
@@ -420,5 +420,52 @@ async fn the_backend_reads_what_a_job_exported_and_previews_one_label() {
         assert_eq!(json_of(&r, "GET", &format!("/v1/jobs/{unknown}"), json!(null)).await.0, StatusCode::NOT_FOUND, "{unknown}");
     }
     let (_, about) = json_of(&r, "GET", "/v1/info", json!(null)).await;
-    assert_eq!(about["features"], json!(["fillers", "skuSessions", "jobResults", "preview"]));
+    assert_eq!(about["features"], json!(["fillers", "skuSessions", "jobResults", "preview", "presets"]));
+}
+
+#[tokio::test]
+async fn the_host_adjusts_sheet_settings_and_the_screens_and_jobs_start_with_the_default() {
+    let r = rig("presets");
+    let (status, saved) = json_of(&r, "PUT", "/v1/presets/Wide%20gap", json!({ "spacingX": 7.0 })).await;
+    assert_eq!((status, &saved), (StatusCode::OK, &json!({ "name": "Wide gap" })));
+    assert_eq!(json_of(&r, "GET", "/v1/presets", json!(null)).await.1, json!({ "presets": ["Wide gap"], "default": null }));
+    assert_eq!(json_of(&r, "PUT", "/v1/default-preset", json!({ "name": "nope" })).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(json_of(&r, "PUT", "/v1/default-preset", json!({ "name": "Wide gap" })).await.0, StatusCode::OK);
+
+    let cookie = login(&r.public).await;
+    let (_, d) = invoke(&r.public, &cookie, "default_preset", json!({})).await;
+    assert_eq!((&d["name"], &d["settings"]["spacingX"]), (&json!("Wide gap"), &json!(7.0)));
+
+    // a job that names no settings gets them
+    let art: Value = serde_json::from_slice(&private(&r, "POST", "/v1/artwork?name=Honey.pdf", KEY, "application/pdf", layered_pdf()).await.2).unwrap();
+    let (_, made) = json_of(&r, "POST", "/v1/jobs", json!({ "labels": [{ "artwork": art["id"], "sku": "sku-a" }] })).await;
+    let (_, loaded) = invoke(&r.public, &cookie, "load_job", json!({ "id": made["id"] })).await;
+    assert_eq!(loaded["settings"]["spacingX"], 7.0);
+
+    // deleting it forgets the default, also for a later preset of the same name
+    assert_eq!(json_of(&r, "DELETE", "/v1/presets/Wide%20gap", json!(null)).await.0, StatusCode::OK);
+    json_of(&r, "PUT", "/v1/presets/Wide%20gap", json!({})).await;
+    assert_eq!(invoke(&r.public, &cookie, "default_preset", json!({})).await.1, Value::Null);
+}
+
+/// Job files go after 7 days, what they exported after 90.
+#[tokio::test]
+async fn print_results_outlive_their_job_file() {
+    let r = rig("retention");
+    let art: Value = serde_json::from_slice(&private(&r, "POST", "/v1/artwork?name=Honey.pdf", KEY, "application/pdf", layered_pdf()).await.2).unwrap();
+    let job = json!({ "labels": [{ "artwork": art["id"], "sku": "sku-a" }] });
+    let (_, old) = json_of(&r, "POST", "/v1/jobs", job.clone()).await;
+    let id = old["id"].as_str().unwrap();
+    let age = |name: String, days: u64| {
+        let f = std::fs::File::options().write(true).open(r.root.join("jobs").join(name)).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86400)).unwrap();
+    };
+    age(format!("{id}.json"), 8);
+    age(format!("{id}.results.json"), 8);
+    json_of(&r, "POST", "/v1/jobs", job.clone()).await;
+    assert!(!r.root.join("jobs").join(format!("{id}.json")).exists());
+    assert_eq!(json_of(&r, "GET", &format!("/v1/jobs/{id}"), json!(null)).await.0, StatusCode::OK);
+    age(format!("{id}.results.json"), 91);
+    json_of(&r, "POST", "/v1/jobs", job).await;
+    assert_eq!(json_of(&r, "GET", &format!("/v1/jobs/{id}"), json!(null)).await.0, StatusCode::NOT_FOUND);
 }

@@ -147,6 +147,16 @@ fn load_preset(app: tauri::AppHandle, name: String) -> Result<Settings, String> 
 }
 
 #[tauri::command]
+fn default_preset(app: tauri::AppHandle) -> Result<Option<app_core::presets::DefaultPreset>, String> {
+    app_core::presets::default_preset(&presets_dir(&app)?)
+}
+
+#[tauri::command]
+fn set_default_preset(app: tauri::AppHandle, name: Option<String>) -> Result<(), String> {
+    app_core::presets::set_default(&presets_dir(&app)?, name.as_deref())
+}
+
+#[tauri::command]
 fn delete_preset(app: tauri::AppHandle, name: String) -> Result<(), String> {
     app_core::presets::delete(&presets_dir(&app)?, &name)
 }
@@ -196,7 +206,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             inspect_pdfs, read_pdf_bytes, preview_label, optimize, export_pdf, reoptimize, check_layout, save_project, load_project,
-            list_presets, save_preset, load_preset, delete_preset, write_png,
+            list_presets, save_preset, load_preset, delete_preset, default_preset, set_default_preset, write_png,
             recommend_templates, write_svg, library_list, library_settings, library_save_settings, library_add, library_update, library_remove, library_replace, library_bulk_tags
         ])
         .run(tauri::generate_context!())

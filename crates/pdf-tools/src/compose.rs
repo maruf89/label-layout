@@ -20,6 +20,8 @@ pub struct ComposeLabel {
     pub texts: BTreeMap<String, String>,
     /// The artwork's layers chosen as variables (see `layers.rs`).
     pub variable_layers: BTreeSet<String>,
+    /// Show every variable layer with the artwork's own sample text (a preview), not only filled ones.
+    pub show_samples: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -120,7 +122,7 @@ fn import_label(dest: &mut Document, label: &ComposeLabel, bleed_pt: f64, warnin
     let group = src.get_object(first).ok().and_then(|o| o.as_dict().ok()).and_then(|d| d.get(b"Group").ok()).cloned();
 
     let res = inherited(&src, first, b"Resources");
-    let hidden = hidden_for(&src, res, label.layer.as_deref(), &label.texts, &label.variable_layers)?;
+    let hidden = hidden_for(&src, res, label.layer.as_deref(), &label.texts, &label.variable_layers, label.show_samples)?;
     let content = replace_text(&src, res, &content, &label.texts)?;
     let layers = layers(&src).0;
 
@@ -334,7 +336,7 @@ pub fn verify_export(path: &Path, input: &ComposeInput) -> Result<Vec<String>, P
         art_mm.insert(id, g.visible_mm());
         src_images += count_images(&src);
         let res = inherited(&src, first, b"Resources");
-        let hidden = hidden_for(&src, res, l.layer.as_deref(), &l.texts, &l.variable_layers)?;
+        let hidden = hidden_for(&src, res, l.layer.as_deref(), &l.texts, &l.variable_layers, l.show_samples)?;
         src_layers.insert(id, properties(&src, res).into_iter().map(|(k, ocg)| (k, hidden.contains(&ocg))).collect());
         src_texts.insert(id, l.texts.iter().flat_map(|(name, text)| key_of(&src, res, name).into_iter().map(move |k| (k, name.clone(), text.clone()))).collect());
         src_content.insert(id, replace_text(&src, res, &src.get_page_content(first)?, &l.texts)?);

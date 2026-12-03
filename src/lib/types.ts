@@ -199,6 +199,9 @@ export interface LibraryItem extends LibraryEntry { path: string; missing: boole
 export interface LibraryList { items: LibraryItem[]; warnings: string[] }
 export interface AddReport { added: LibraryItem[]; skipped: string[]; existing?: LibraryItem[] }
 
+/** The saved preset the screens start with. */
+export interface DefaultPreset { name: string; settings: Settings }
+
 /** A job loaded by another program through the web version's plugin interface. */
 export interface LoadedJob {
   id: string

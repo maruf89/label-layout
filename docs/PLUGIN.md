@@ -128,7 +128,7 @@ changes, so use it to skip what you already recorded. Per label line the numbers
 `sku` is `null` for artwork without product layers. An export means a PDF was made, not that it was
 printed. Headless `/v1/print` is not listed. Results are kept 90 days; an unknown id is a `404`.
 
-One label as it prints (feature `preview`), variables showing the artwork's sample text. The page
+One label as it prints (feature `preview`), variables showing the artwork's own sample text, untouched. The page
 size is the artwork's own, ignoring a size override set in the library:
 
 ```js
@@ -183,6 +183,23 @@ Rules for the artwork itself:
 - A layer stands for the SKU of the same name; map the exceptions with `setSkus` (or in the Library tab).
 - New roles are new arms in `role()` and `hidden_for()` in `crates/pdf-tools/src/layers.rs`.
 
+## Sheet settings from the host
+
+Feature `presets`. A preset is the whole settings object saved under a name. One of them can be the
+**default**: the screens start with it, and jobs that send neither `preset` nor `settings` use it.
+Loading a preset in the screens makes it the default too. There is one default for the whole
+plugin, shared by all users.
+
+```js
+const { presets, default: current } = await labels.presets()
+const settings = await labels.preset('A4 sticker sheet')   // read, change what you need, save back
+await labels.savePreset('A4 sticker sheet', { ...settings, bleed: 1 })
+await labels.setDefaultPreset('A4 sticker sheet')          // null: the built-in settings
+```
+
+The first preset has to be saved from the screens (Settings → Presets) or sent as a complete
+object; fields left out take their built-in values.
+
 ## Filling leftover space
 
 Feature `fillers` (check `info().features`; `info().api` is unchanged, nothing old changed meaning).
@@ -212,6 +229,9 @@ POST /v1/artwork?name=Honey.pdf   body: the PDF    → artwork        (the same 
 PUT  /v1/artwork/{id}?name=...    body: a new PDF  → artwork        (new version; SKU names are kept)
 PUT  /v1/artwork/{id}/skus        {"layer":"sku"}  → artwork
 PUT  /v1/artwork/{id}/variables   ["batch-date"]   → artwork        (which layers are variables)
+GET  /v1/presets                                   → { presets: [name], default }
+GET|PUT|DELETE /v1/presets/{name}  settings (PUT)  → settings, { name } or {}
+PUT  /v1/default-preset           {name | null}    → { default }
 POST /v1/print                    job              → application/pdf (+ x-label-layout-pages, x-label-layout-labels)
 POST /v1/jobs                     job              → { id, url }    one-time link that opens the job in the screens
 POST /v1/sessions                 {sku}, optional  → { url }        one-time link that opens the screens
@@ -228,7 +248,7 @@ GET  /v1/preview?artwork=<id>&sku=<sku>            → application/pdf, one labe
 - `sku` (or `layer`, a product layer name) is required when the artwork holds several products.
   One label line per product and batch; the same artwork may appear many times.
 - Sheet settings: `preset` names a settings preset saved in the screens (Settings → Save current
-  settings); `settings` takes the full object instead; neither means defaults.
+  settings); `settings` takes the full object instead; neither means the default preset, or the built-in settings.
 - A job that cannot print everything required (a label too big, a missing character, an unknown SKU) is
   refused rather than printing short. The PDF has passed the same checks as one exported by hand.
 
