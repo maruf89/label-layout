@@ -8,9 +8,9 @@ services:
     init: true
     environment:
       LABEL_API_KEY: ${LABEL_API_KEY:-}      # the host backend's key (private side); the private side is off when empty
-      PUBLIC_URL: ${PUBLIC_URL:-}            # where users reach the screens, e.g. https://sales.example.com/pll/label-layout/
+      PUBLIC_URL: ${PUBLIC_URL:-}            # where users reach the screens, e.g. https://labels.example.com/
       LABEL_PASSWORD: ${LABEL_PASSWORD:-}    # only to open the screens directly; leave empty to allow links from the backend only
-      EMBED_ORIGINS: ${EMBED_ORIGINS:-}      # other same-site origins allowed to frame the screens
+      EMBED_ORIGINS: ${EMBED_ORIGINS:-}      # the host application's origin(s), same site, allowed to frame the screens
     ports:
       # PUBLIC side, for the reverse proxy. 127.0.0.1 only: Docker writes its own firewall rules, which
       # UFW does not filter, so without this address the port would be open to the internet.

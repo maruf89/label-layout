@@ -198,6 +198,7 @@ async fn the_private_api_is_a_separate_side_that_needs_its_key() {
     let (_, _, info) = private(&r, "GET", "/v1/info", KEY, "x", vec![]).await;
     let info: Value = serde_json::from_slice(&info).unwrap();
     assert_eq!((info["name"].clone(), info["api"].clone()), (json!("label-layout"), json!(1)));
+    assert_eq!(info["features"], json!(["fillers", "skuSessions", "jobResults", "preview"]));
     assert_eq!(info["vocabulary"]["constants"], json!({ "visible": "always shown", "hidden": "never shown" }));
     assert_eq!(info["vocabulary"]["captionSuffix"], "-label");
     assert_eq!(info["settings"]["variableNames"], json!(["batch-date", "batch-ref"]), "the defaults, until set");
@@ -318,4 +319,106 @@ async fn the_backend_decides_which_layers_are_variables_and_what_a_job_may_fill(
     assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["variableNames"], json!(["batch-date", "expiry"]));
     let (_, _, got) = private(&r, "GET", "/v1/settings", KEY, "x", vec![]).await;
     assert_eq!(serde_json::from_slice::<Value>(&got).unwrap()["variableNames"], json!(["batch-date", "expiry"]));
+}
+
+#[tokio::test]
+async fn a_link_is_used_up_even_by_a_browser_that_is_already_logged_in() {
+    let r = rig("consumed");
+    let cookie = login(&r.public).await;
+    let (_, _, body) = private(&r, "POST", "/v1/sessions", KEY, "application/json", vec![]).await;
+    let url = serde_json::from_slice::<Value>(&body).unwrap()["url"].as_str().unwrap().to_string();
+    let (status, headers, _) = call(&r.public, Request::builder().uri(format!("/{url}")).header("cookie", cookie).body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "the ticket is dropped from the address");
+    assert_eq!(headers["location"], "./");
+    let (status, _, _) = call(&r.public, Request::builder().uri(format!("/{url}")).body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "a link works once");
+}
+
+#[tokio::test]
+async fn a_session_link_can_point_at_a_sku_and_still_works_once() {
+    let r = rig_with("sku-link", |c| c.password = None);
+    let session = |body: Vec<u8>| { let r = &r; async move { private(r, "POST", "/v1/sessions", KEY, "application/json", body).await } };
+    let (status, _, body) = session(json!({ "sku": "alma-rosa_110g.v2" }).to_string().into_bytes()).await;
+    assert_eq!(status, StatusCode::OK);
+    let url = serde_json::from_slice::<Value>(&body).unwrap()["url"].as_str().unwrap().to_string();
+    assert!(url.starts_with("?sku=alma-rosa_110g.v2&ticket="), "{url}");
+    let open = || Request::builder().uri(format!("/{url}")).body(Body::empty()).unwrap();
+    let (status, headers, _) = call(&r.public, open()).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers["location"], "./?sku=alma-rosa_110g.v2", "the SKU stays, the ticket goes");
+    assert_eq!(call(&r.public, open()).await.0, StatusCode::UNAUTHORIZED);
+
+    for bad in [json!({ "sku": "a b" }), json!({ "sku": "a&job=x" }), json!({ "sku": "" }), json!({ "sku": "x".repeat(101) }), json!({ "sku": 5 })] {
+        assert_eq!(session(bad.to_string().into_bytes()).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    assert_eq!(session(b"{}".to_vec()).await.0, StatusCode::OK);
+    assert_eq!(session(vec![]).await.0, StatusCode::OK, "no body, as before");
+}
+
+async fn json_of(r: &Rig, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+    let (status, _, body) = private(r, method, uri, KEY, "application/json", body.to_string().into_bytes()).await;
+    (status, serde_json::from_slice(&body).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&body).into_owned())))
+}
+
+#[tokio::test]
+async fn the_backend_reads_what_a_job_exported_and_previews_one_label() {
+    let r = rig("results");
+    let art: Value = serde_json::from_slice(&private(&r, "POST", "/v1/artwork?name=Honey.pdf", KEY, "application/pdf", layered_pdf()).await.2).unwrap();
+    let id = art["id"].as_str().unwrap();
+    private(&r, "PUT", &format!("/v1/artwork/{id}/skus"), KEY, "application/json", br#"{"sku-b":"alma"}"#.to_vec()).await;
+
+    let (status, headers, pdf) = private(&r, "GET", &format!("/v1/preview?artwork={id}&sku=alma"), KEY, "", vec![]).await;
+    assert_eq!((status, headers["content-type"].to_str().unwrap()), (StatusCode::OK, "application/pdf"), "{}", String::from_utf8_lossy(&pdf));
+    assert!(pdf.starts_with(b"%PDF-"));
+    for bad in [format!("artwork={id}&sku=nope"), "artwork=nope&sku=alma".to_string()] {
+        let (status, _, msg) = private(&r, "GET", &format!("/v1/preview?{bad}"), KEY, "", vec![]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {}", String::from_utf8_lossy(&msg));
+    }
+
+    let job = json!({ "fill": "priority", "labels": [
+        { "artwork": id, "sku": "alma", "quantity": 4, "maxExtra": 2 },
+        { "artwork": id, "sku": "sku-a", "quantity": 3, "optional": true }] });
+    let (_, made) = json_of(&r, "POST", "/v1/jobs", job).await;
+    let job_id = made["id"].as_str().unwrap();
+    let results = format!("/v1/jobs/{job_id}");
+    let (status, empty) = json_of(&r, "GET", &results, json!(null)).await;
+    assert_eq!(status, StatusCode::OK, "{empty}");
+    assert_eq!((empty["id"].as_str(), empty["exports"].as_array().unwrap().len()), (Some(job_id), 0));
+    assert!(empty["createdAt"].as_str().unwrap().ends_with('Z'));
+
+    // export as the screens do
+    let cookie = login(&r.public).await;
+    let (_, loaded) = invoke(&r.public, &cookie, "load_job", json!({ "id": job_id })).await;
+    assert_eq!(loaded["id"], job_id);
+    let labels: Vec<Value> = loaded["labels"].as_array().unwrap().iter().enumerate().map(|(i, l)| {
+        let e = &l["item"];
+        json!({ "id": i + 1, "width": e["detectedW"], "height": e["detectedH"], "quantity": l["quantity"], "canRotate": true,
+            "required": !l["optional"].as_bool().unwrap(), "maxExtra": l["maxExtra"], "path": e["path"], "name": l["name"],
+            "layer": l["layer"], "texts": {}, "variableLayers": e["variableLayers"] })
+    }).collect();
+    let (status, layout) = invoke(&r.public, &cookie, "optimize", json!({ "labels": labels, "settings": loaded["settings"] })).await;
+    assert_eq!(status, StatusCode::OK, "{layout}");
+    let (_, info) = invoke(&r.public, &cookie, "server_info", json!({})).await;
+    let export = json!({ "job": job_id, "request": { "labels": labels, "settings": loaded["settings"], "pages": layout["pages"],
+        "placements": layout["placements"], "outputPath": format!("{}/labels.pdf", info["exports"].as_str().unwrap()), "includeSummary": false } });
+    for _ in 0..2 {
+        let (status, done) = invoke(&r.public, &cookie, "export_pdf", export.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{done}");
+    }
+
+    let (_, got) = json_of(&r, "GET", &results, json!(null)).await;
+    let exports = got["exports"].as_array().unwrap();
+    assert_eq!(exports.len(), 2);
+    assert_ne!(exports[0]["id"], exports[1]["id"]);
+    assert_eq!((exports[0]["file"].as_str(), &exports[0]["pages"]), (Some("labels.pdf"), &layout["pages"]));
+    assert!(exports[0]["at"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(exports[0]["labels"][0], json!({ "sku": "alma", "layer": "sku-b", "name": loaded["labels"][0]["name"], "required": 4, "extra": 2, "fillers": 0 }));
+    assert_eq!(exports[0]["labels"][1], json!({ "sku": "sku-a", "layer": "sku-a", "name": loaded["labels"][1]["name"], "required": 0, "extra": 0, "fillers": 3 }));
+    assert_eq!(json_of(&r, "GET", &results, json!(null)).await.1, got, "ids are stable");
+
+    for unknown in ["0123456789abcdef0123456789abcdef", "nope", "..%2Fx"] {
+        assert_eq!(json_of(&r, "GET", &format!("/v1/jobs/{unknown}"), json!(null)).await.0, StatusCode::NOT_FOUND, "{unknown}");
+    }
+    let (_, about) = json_of(&r, "GET", "/v1/info", json!(null)).await;
+    assert_eq!(about["features"], json!(["fillers", "skuSessions", "jobResults", "preview"]));
 }

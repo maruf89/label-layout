@@ -9,6 +9,7 @@
 
 pub mod commands;
 mod private;
+mod results;
 mod public;
 mod state;
 

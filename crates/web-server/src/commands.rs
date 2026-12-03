@@ -1,6 +1,7 @@
 //! The same commands as the desktop shell (`src-tauri`), for the web version. The difference:
 //! the caller is across a network, so **every path it sends is confined to the data folder**.
 
+use crate::results;
 use app_core::library::LibraryEntry;
 use app_core::project::ProjectFile;
 use app_core::{library, presets, project, ExportRequest, LabelInput};
@@ -63,10 +64,10 @@ pub fn call(d: &Dirs, embed_origins: &[String], cmd: &str, a: &Value) -> Result<
         "server_info" => out(json!({ "projects": d.projects(), "exports": d.exports(), "embedOrigins": embed_origins })),
         "load_job" => {
             let id: String = arg(a, "id")?;
-            if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("This job no longer exists.".into()); }
+            if !results::is_job_id(&id) { return Err("This job no longer exists.".into()); }
             let text = std::fs::read(d.jobs().join(format!("{id}.json"))).map_err(|_| "This job no longer exists.".to_string())?;
             let job: app_core::job::Job = serde_json::from_slice(&text).map_err(|e| e.to_string())?;
-            out(json!({ "labels": app_core::job::resolve(&d.library(), &job)?, "settings": app_core::job::settings(&d.presets(), &job)? }))
+            out(json!({ "id": id, "labels": app_core::job::resolve(&d.library(), &job)?, "settings": app_core::job::settings(&d.presets(), &job)? }))
         }
         "list_projects" => {
             let mut names: Vec<String> = std::fs::read_dir(d.projects()).into_iter().flatten().flatten()
@@ -92,7 +93,10 @@ pub fn call(d: &Dirs, embed_origins: &[String], cmd: &str, a: &Value) -> Result<
             let req: ExportRequest = arg(a, "request")?;
             check_labels(d, &req.labels)?;
             within(&d.exports(), &req.output_path)?;
-            out(app_core::export(&req)?)
+            let job: Option<String> = arg(a, "job")?;
+            let report = app_core::export(&req)?;
+            if let Some(job) = job { results::record(d, &job, &req)?; }
+            out(report)
         }
         "recommend_templates" => out(app_core::recommend_templates(&arg(a, "settings")?, &arg::<TemplateRequest>(a, "request")?)?),
         "write_svg" => {

@@ -1,4 +1,4 @@
-use app_core::job::{self, Job, JobLabel};
+use app_core::job::{self, Fill, Job, JobLabel};
 use app_core::library::{self, LibraryEntry};
 use pdf_tools::testutil::make_layered_label_pdf;
 use std::path::PathBuf;
@@ -23,10 +23,10 @@ fn library_with_artwork(name: &str) -> (PathBuf, String, String) {
 
 fn label(artwork: &str, sku: Option<&str>) -> JobLabel {
     JobLabel { artwork: artwork.into(), sku: sku.map(Into::into), layer: None, quantity: 4,
-        variables: [("batch-date".to_string(), "01/12/2027".to_string()), ("batch-ref".to_string(), "LOT 261201-1".to_string())].into(), name: None }
+        variables: [("batch-date".to_string(), "01/12/2027".to_string()), ("batch-ref".to_string(), "LOT 261201-1".to_string())].into(), name: None, optional: false, max_extra: 0 }
 }
 
-fn job(labels: Vec<JobLabel>) -> Job { Job { labels, preset: None, settings: None, include_summary: false } }
+fn job(labels: Vec<JobLabel>) -> Job { Job { labels, preset: None, settings: None, include_summary: false, fill: None } }
 
 #[test]
 fn adding_layered_artwork_reads_its_layers_and_a_repeat_returns_the_same_entry() {
@@ -127,4 +127,49 @@ fn new_artwork_starts_with_the_variables_named_in_the_settings_and_each_artwork_
     let j = job(vec![JobLabel { variables: [("batch-date".to_string(), "01/12/2027".to_string())].into(), ..label(&first.entry.id, Some("sku-a")) }]);
     let err = job::resolve(&lib, &j).unwrap_err();
     assert!(err.contains("no variable layer called \"batch-date\"") && err.contains("batch-ref"), "{err}");
+}
+
+#[test]
+fn a_job_chooses_its_fillers_and_how_leftover_space_is_filled() {
+    let (lib, id, _) = library_with_artwork("fill");
+    let presets = lib.parent().unwrap().join("presets");
+    let main = JobLabel { max_extra: 5, ..label(&id, Some("sku-a")) };
+    let filler = JobLabel { optional: true, max_extra: 7, quantity: 3, ..label(&id, Some("sku-b")) };
+
+    let inputs = job::inputs(&job::resolve(&lib, &job(vec![main.clone(), filler.clone()])).unwrap());
+    assert_eq!(inputs.iter().map(|l| (l.spec.required, l.spec.max_extra, l.spec.quantity)).collect::<Vec<_>>(),
+        [(true, 5, 4), (false, 0, 3)], "maxExtra means nothing on an optional label");
+
+    let flags = |fill: Option<Fill>| {
+        let s = job::settings(&presets, &Job { fill, ..job(vec![main.clone()]) }).unwrap();
+        (s.fill_leftover, s.auto_fill)
+    };
+    assert_eq!(flags(Some(Fill::Off)), (false, false));
+    assert_eq!(flags(Some(Fill::Priority)), (true, false));
+    assert_eq!(flags(Some(Fill::BestFit)), (true, true));
+    // it overrides the preset; without it the preset decides
+    let mut preset = layout_core::Settings::default();
+    preset.auto_fill = true;
+    app_core::presets::save(&presets, "p", &preset).unwrap();
+    let with = |fill| job::settings(&presets, &Job { preset: Some("p".into()), fill, ..job(vec![main.clone()]) }).unwrap();
+    assert!(with(None).auto_fill);
+    assert!(!with(Some(Fill::Off)).fill_leftover);
+
+    // fillers print in the leftover space of the required sheet
+    let (_, report) = job::print(&lib, &presets, &job(vec![main.clone(), filler.clone()])).unwrap();
+    assert_eq!((report.pages, report.placements), (1, 4 + 5 + 3));
+    let (_, report) = job::print(&lib, &presets, &Job { fill: Some(Fill::Off), ..job(vec![main.clone(), filler.clone()]) }).unwrap();
+    assert_eq!(report.placements, 4);
+
+    assert!(job::resolve(&lib, &job(vec![filler])).unwrap_err().contains("not optional"));
+    assert!(job::resolve(&lib, &job(vec![JobLabel { max_extra: 1001, ..main }])).unwrap_err().contains("1000"));
+}
+
+#[test]
+fn the_fields_are_optional_and_named_as_documented() {
+    let j: Job = serde_json::from_str(r#"{"labels":[{"artwork":"a"}]}"#).unwrap();
+    assert!(!j.labels[0].optional && j.labels[0].max_extra == 0 && j.fill.is_none());
+    let j: Job = serde_json::from_str(r#"{"labels":[{"artwork":"a","optional":true,"maxExtra":3}],"fill":"bestFit"}"#).unwrap();
+    assert!(j.labels[0].optional && j.labels[0].max_extra == 3 && matches!(j.fill, Some(Fill::BestFit)));
+    assert!(serde_json::from_str::<Job>(r#"{"labels":[],"fill":"most"}"#).is_err());
 }

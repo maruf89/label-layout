@@ -32,9 +32,9 @@ Back up: `sudo docker compose cp label-layout:/data ./label-backup`
 
 ## Plugin for another site
 
-To mount this inside another site (for example at `https://sales.example.com/pll/label-layout/`) and
-let that site's backend print and open these screens, follow [docs/PLUGIN.md](../docs/PLUGIN.md); the
-nginx part is `nginx.plugin.conf.example`. With a password set it also works on its own, as below.
+To show this inside another site and let that site's backend print and open these screens, follow
+[docs/PLUGIN.md](../docs/PLUGIN.md): serve it on its own origin (`nginx.conf.example`) and set
+`PUBLIC_URL` and `EMBED_ORIGINS`. With a password set it also works on its own, as below.
 
 ## Good to know
 

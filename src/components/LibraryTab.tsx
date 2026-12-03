@@ -3,7 +3,7 @@ import { ask, open } from '@tauri-apps/plugin-dialog'
 import { useFileDrop } from '../lib/filedrop'
 import type { LibraryItem } from '../lib/types'
 import { describeWhitespace } from '../lib/whitespace'
-import { canBeVariable } from '../lib/layers'
+import { artworkForSku, canBeVariable } from '../lib/layers'
 import { fmt, useStore } from '../store'
 import Thumb from './Thumb'
 import { allTags, hasTag, TagFilter, TagInput } from './tags'
@@ -175,8 +175,38 @@ function VariableNames() {
   )
 }
 
+/** Opened for a SKU no artwork holds yet: ask for the artwork, then which of its layers is that SKU. */
+function SkuPrompt({ onUpload }: { onUpload: () => void }) {
+  const { skuRequest, library, libraryLoaded, libraryUpdate, dismissSku } = useStore()
+  const [layer, setLayer] = useState('')
+  if (!skuRequest || !libraryLoaded || artworkForSku(library, skuRequest.sku)) return null
+  const { sku, artworkId } = skuRequest
+  const art = library.find((i) => i.id === artworkId)
+  const products = (art?.layers ?? []).filter((l) => l.role === 'product')
+  const skus = art?.layerSkus ?? {}
+  return (
+    <div role="region" aria-label={`Artwork for ${sku}`} className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+      <b>Add artwork for {sku}</b>
+      {art && products.length > 0 ? (
+        <>
+          <span>Which layer of “{art.name}” is it?</span>
+          <select aria-label={`Layer for ${sku}`} value={layer} onChange={(e) => setLayer(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2 py-1 text-sm text-slate-900">
+            <option value="">Choose a layer…</option>
+            {products.map((l) => <option key={l.name} value={l.name}>{l.name}{skus[l.name] ? ` (now ${skus[l.name]})` : ''}</option>)}
+          </select>
+          <Button variant="primary" disabled={!products.some((l) => l.name === layer)} onClick={() => libraryUpdate(art.id, { layerSkus: { ...skus, [layer]: sku } })}>Connect</Button>
+        </>
+      ) : art ? <span>“{art.name}” has no product layers, so it cannot be connected to a SKU.</span> : <span>No artwork in the library holds this SKU yet.</span>}
+      <div className="ml-auto flex gap-2">
+        <Button onClick={onUpload}>Upload PDF…</Button>
+        <Button variant="ghost" onClick={dismissSku}>Dismiss</Button>
+      </div>
+    </div>
+  )
+}
+
 export default function LibraryTab() {
-  const { library, libraryLoaded, refreshLibrary, libraryAdd, libraryBulkTags, libraryRemove, addFromLibrary, busy, setTab } = useStore()
+  const { library, libraryLoaded, skuRequest, refreshLibrary, libraryAdd, libraryBulkTags, libraryRemove, addFromLibrary, busy, setTab } = useStore()
   const f = useLibraryFilter(library)
   const [focus, setFocus] = useState<string | null>(null)
   const [checked, setChecked] = useState<string[]>([])
@@ -190,6 +220,10 @@ export default function LibraryTab() {
     setChecked((c) => c.filter((id) => library.some((i) => i.id === id)))
     setFocus((id) => (id && library.some((i) => i.id === id) ? id : null))
   }, [library])
+
+  // Opened for a SKU: select the artwork that holds it, else what was just uploaded for it.
+  const wanted = skuRequest ? artworkForSku(library, skuRequest.sku)?.id ?? skuRequest.artworkId : null
+  useEffect(() => { if (wanted) setFocus(wanted) }, [wanted])
 
   const pick = async () => {
     const files = await open({ multiple: true, filters: [{ name: 'PDF labels', extensions: ['pdf'] }] })
@@ -211,6 +245,7 @@ export default function LibraryTab() {
   return (
     <div className="flex h-full min-h-0">
       <div className="flex min-w-0 flex-1 flex-col gap-3 p-6">
+        <SkuPrompt onUpload={() => void pick()} />
         {library.length === 0 && libraryLoaded ? (
           <button onClick={() => void pick()}
             className={`flex flex-1 flex-col items-center justify-center rounded-2xl border-2 border-dashed text-center transition ${dragging ? 'border-indigo-500 bg-indigo-50' : 'border-slate-300 bg-white hover:border-slate-400'}`}>

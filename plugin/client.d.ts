@@ -19,6 +19,10 @@ export interface JobLabel {
   /** Text for the artwork's variable layers (`artwork.variableLayers`), by layer name, e.g. `{ 'batch-date': '01/12/2027' }`. A variable not given stays hidden; a name the artwork has not chosen is refused. */
   variables?: Record<string, string>
   name?: string
+  /** A filler: `quantity` is its cap; it takes leftover space only, never opens a page, never displaces a required label. Feature `fillers`. */
+  optional?: boolean
+  /** Required labels only: extra copies that may fill leftover space (at most 1000). Feature `fillers`. */
+  maxExtra?: number
 }
 export interface Job {
   labels: JobLabel[]
@@ -26,10 +30,22 @@ export interface Job {
   preset?: string
   settings?: unknown
   includeSummary?: boolean
+  /** Overrides how the sheet settings fill leftover space: not at all, in job order (skipping what does not fit), or best fit. */
+  fill?: 'off' | 'priority' | 'bestFit'
+}
+export interface JobResult {
+  id: string; createdAt: string
+  exports: {
+    id: string; at: string; file: string; pages: number
+    /** One per label line, in copies placed. `sku` is null for artwork without product layers. */
+    labels: { sku: string | null; layer: string | null; name: string | null; required: number; extra: number; fillers: number }[]
+  }[]
 }
 export interface PluginSettings { variableNames: string[] }
 export interface PluginInfo {
   name: string; version: string; api: number
+  /** Additions to test for (absent on older versions): `fillers`, `skuSessions`, `jobResults`, `preview`. */
+  features?: string[]
   /** Constants are fixed layer names; every other layer is a variable (if chosen) or a product. */
   vocabulary: { constants: Record<string, string>; captionSuffix: string }
   settings: PluginSettings
@@ -46,6 +62,8 @@ export interface Client {
   setSettings(settings: PluginSettings): Promise<PluginSettings>
   print(job: Job): Promise<{ pdf: Buffer; pages: number; labels: number }>
   openJob(job: Job): Promise<{ id: string; url: string }>
-  openScreens(): Promise<{ url: string }>
+  openScreens(opts?: { sku?: string }): Promise<{ url: string }>
+  jobResult(id: string): Promise<JobResult>
+  preview(artwork: string, sku: string): Promise<Buffer>
 }
 export function createClient(options: { url: string; key: string; fetch?: typeof fetch }): Client

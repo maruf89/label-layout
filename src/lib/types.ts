@@ -201,7 +201,8 @@ export interface AddReport { added: LibraryItem[]; skipped: string[]; existing?:
 
 /** A job loaded by another program through the web version's plugin interface. */
 export interface LoadedJob {
-  labels: { item: LibraryItem; layer: string | null; variables: Record<string, string>; quantity: number; name: string }[]
+  id: string
+  labels: { item: LibraryItem; layer: string | null; variables: Record<string, string>; quantity: number; name: string; optional: boolean; maxExtra: number }[]
   settings: Settings
 }
 

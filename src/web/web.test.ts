@@ -36,9 +36,9 @@ describe('web shell', () => {
     vi.stubGlobal('document', { baseURI: 'http://localhost/', createElement: () => ({ click() {} }) })
     vi.stubGlobal('fetch', vi.fn(async (url: string) => reply(url.endsWith('server_info')
       ? { embedOrigins: ['https://sales.example.com'] } : { path: '/data/exports/labels.pdf', pages: 2, placements: 9 })))
-    await invoke('export_pdf', {})
+    await invoke('export_pdf', { job: 'abc', request: { placements: [{ required: true }, { required: false }, { required: false }] } })
     await vi.waitFor(() => expect(posted).toHaveBeenCalled())
-    const message = { source: 'label-layout', type: 'exported', file: 'labels.pdf', pages: 2, labels: 9 }
+    const message = { source: 'label-layout', type: 'exported', file: 'labels.pdf', pages: 2, labels: 9, fillers: 2, job: 'abc' }
     expect(posted).toHaveBeenCalledWith(message, 'https://sales.example.com')
     expect(posted).toHaveBeenCalledWith(message, window.location.origin)
     expect(posted).toHaveBeenCalledTimes(2)

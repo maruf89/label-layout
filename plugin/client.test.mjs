@@ -63,3 +63,38 @@ test('links and SKU mappings use the documented routes', async () => {
 test('createClient refuses to start without an address and key', () => {
   assert.throws(() => createClient({ url: 'http://x' }))
 })
+
+test('openScreens sends the SKU as the body, and nothing without one', async () => {
+  const { calls, client } = fake(() => json({ url: 'u' }))
+  await client.openScreens(); await client.openScreens({}); await client.openScreens({ sku: 'alma-rosa-110g' })
+  assert.deepEqual(calls.map((c) => c.body), [undefined, undefined, '{"sku":"alma-rosa-110g"}'])
+  assert.equal(calls[2].headers['content-type'], 'application/json')
+  assert.equal(calls[0].headers['content-type'], undefined)
+})
+
+test('filler fields travel with the job', async () => {
+  const { calls, client } = fake(() => json({ url: 'u' }))
+  const job = { fill: 'priority', labels: [{ artwork: 'a1', optional: true, quantity: 9 }, { artwork: 'a1', maxExtra: 3 }] }
+  await client.openJob(job)
+  assert.deepEqual(JSON.parse(calls[0].body), job)
+})
+
+test('the page helper hands the filler count to onExported', async () => {
+  const { readFileSync } = await import('node:fs')
+  let listener
+  const frame = { style: {}, contentWindow: {}, remove() {} }
+  const window = { addEventListener: (_, f) => { listener = f }, removeEventListener() {} }
+  new Function('window', 'document', 'location', readFileSync(new URL('./embed.js', import.meta.url), 'utf8'))(
+    window, { createElement: () => frame }, { href: 'https://host.example.com/' })
+  let got
+  window.LabelLayout.mount({ replaceChildren() {} }, 'https://labels.example.com/?ticket=t', { onExported: (e) => { got = e } })
+  listener({ source: frame.contentWindow, origin: 'https://labels.example.com', data: { source: 'label-layout', type: 'exported', file: 'l.pdf', pages: 1, labels: 7, fillers: 3, job: 'abc' } })
+  assert.deepEqual(got, { file: 'l.pdf', pages: 1, labels: 7, fillers: 3, job: 'abc' })
+})
+
+test('job results and previews use the documented routes', async () => {
+  const { calls, client } = fake(() => json({ exports: [] }))
+  await client.jobResult('a/b'); const pdf = await client.preview('a1', 'x y')
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.url.replace('http://label-layout:8091', '')}`), ['GET /v1/jobs/a%2Fb', 'GET /v1/preview?artwork=a1&sku=x%20y'])
+  assert.ok(Buffer.isBuffer(pdf))
+})

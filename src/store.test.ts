@@ -11,6 +11,7 @@ vi.mock('./lib/api', () => ({
       }))
     }),
     optimize: vi.fn(async () => ({})),
+    exportPdf: vi.fn(async () => ({})),
     libraryRemove: vi.fn(async () => {}),
     libraryUpdate: vi.fn(async (e: unknown) => e),
     libraryReplace: vi.fn(async (id: string) => ({
@@ -145,11 +146,33 @@ describe('layered artwork', () => {
   it('a job loaded from another program replaces the job and lays it out', async () => {
     vi.mocked(api.optimize).mockResolvedValue({ pages: 1, placements: [] } as never)
     const item = { id: 'e1', path: '/lib/h.pdf', name: 'Honey', detectedW: 60, detectedH: 40, layers, layerSkus: {}, whitespace: { top: 0, right: 0, bottom: 0, left: 0 } }
-    useStore.getState().loadJob({ labels: [{ item: item as never, layer: 'sku-a', variables: { 'batch-date': '01/12/2027' }, quantity: 6, name: 'Honey · sku-a' }], settings: { ...useStore.getState().settings, bleed: 1.5 } })
+    useStore.getState().loadJob({ id: 'j1', labels: [{ item: item as never, layer: 'sku-a', variables: { 'batch-date': '01/12/2027' }, quantity: 6, name: 'Honey · sku-a', optional: false, maxExtra: 0 }], settings: { ...useStore.getState().settings, bleed: 1.5 } })
     const [l] = useStore.getState().labels
     expect([l.quantity, l.layer, l.libraryId, l.name]).toEqual([6, 'sku-a', 'e1', 'Honey · sku-a'])
     expect(useStore.getState().settings.bleed).toBe(1.5)
     await vi.waitFor(() => expect(api.optimize).toHaveBeenCalled())
     expect(vi.mocked(api.optimize).mock.calls[0][0][0]).toMatchObject({ layer: 'sku-a', texts: { 'batch-date': '01/12/2027' }, quantity: 6 })
+  })
+})
+
+describe('a job from another program', () => {
+  it('its own filler choices win over the library entry\'s defaults', () => {
+    vi.mocked(api.optimize).mockResolvedValue({ pages: 1, placements: [] } as never)
+    const item = { id: 'e1', path: '/lib/h.pdf', name: 'H', detectedW: 60, detectedH: 40, required: false, maxExtra: 9 } as never
+    const label = { item, layer: null, variables: {}, quantity: 3, name: 'H' }
+    useStore.getState().loadJob({ id: 'j1', labels: [{ ...label, optional: false, maxExtra: 2 }, { ...label, optional: true, maxExtra: 0 }], settings: useStore.getState().settings })
+    expect(useStore.getState().labels.map((l) => [l.required, l.maxExtra])).toEqual([[true, 2], [false, 0]])
+  })
+})
+
+describe('exports are tied to the job the screens opened for', () => {
+  it('sends the job id, until a new project is started', async () => {
+    vi.mocked(api.optimize).mockResolvedValue({ pages: 1, placements: [] } as never)
+    useStore.getState().loadJob({ id: 'j7', labels: [], settings: useStore.getState().settings })
+    useStore.setState({ layout: { pages: 1, placements: [] } as never })
+    await useStore.getState().exportPdf('/x.pdf', false)
+    expect(vi.mocked(api.exportPdf).mock.calls[0][1]).toBe('j7')
+    useStore.getState().newProject()
+    expect(useStore.getState().jobId).toBeNull()
   })
 })

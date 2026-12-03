@@ -52,22 +52,24 @@ fn unauthorized(password_login: bool) -> Response {
 
 async fn guard(State(s): State<Arc<Shared>>, req: Request, next: Next) -> Response {
     let mut new_session = None;
-    if !has_session(req.headers(), s.session_name_value()) {
-        let query = req.uri().query().unwrap_or("");
-        if req.method() == Method::GET {
-            if let Some(ticket) = query.split('&').find_map(|p| p.strip_prefix("ticket=")) {
-                if s.redeem(ticket) {
-                    // log in, then drop the ticket from the address. The redirect is relative, so it keeps whatever
-                    // path the plugin is mounted at.
-                    let rest: Vec<&str> = query.split('&').filter(|p| !p.starts_with("ticket=")).collect();
-                    let last = req.uri().path().rsplit('/').next().filter(|l| !l.is_empty()).unwrap_or("./");
-                    let to = if rest.is_empty() { last.to_string() } else { format!("{last}?{}", rest.join("&")) };
-                    let mut res = (StatusCode::SEE_OTHER, [(header::LOCATION, to)]).into_response();
-                    if let Ok(cookie) = HeaderValue::from_str(&s.cookie(req.headers())) { res.headers_mut().insert(header::SET_COOKIE, cookie); }
-                    return res;
-                }
+    let logged_in = has_session(req.headers(), s.session_name_value());
+    let query = req.uri().query().unwrap_or("");
+    if req.method() == Method::GET {
+        if let Some(ticket) = query.split('&').find_map(|p| p.strip_prefix("ticket=")) {
+            // used up even by a browser that is already logged in, so a link only ever works once
+            if s.redeem(ticket) || logged_in {
+                // log in, then drop the ticket from the address. The redirect is relative, so it keeps whatever
+                // path the plugin is mounted at.
+                let rest: Vec<&str> = query.split('&').filter(|p| !p.starts_with("ticket=")).collect();
+                let last = req.uri().path().rsplit('/').next().filter(|l| !l.is_empty()).unwrap_or("./");
+                let to = if rest.is_empty() { last.to_string() } else { format!("{last}?{}", rest.join("&")) };
+                let mut res = (StatusCode::SEE_OTHER, [(header::LOCATION, to)]).into_response();
+                if let Ok(cookie) = HeaderValue::from_str(&s.cookie(req.headers())) { res.headers_mut().insert(header::SET_COOKIE, cookie); }
+                return res;
             }
         }
+    }
+    if !logged_in {
         let Some(password) = &s.password else { return unauthorized(false) };
         let Some(ok) = password_matches(req.headers(), password) else { return unauthorized(true) };
         let turn = s.gate.clone().lock_owned().await;

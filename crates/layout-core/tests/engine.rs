@@ -236,3 +236,41 @@ fn the_candidate_marked_chosen_is_the_strategy_used() {
     assert_eq!(chosen.len(), 1);
     assert!(chosen[0] == layout.strategy || chosen[0].starts_with("Randomised search"), "{chosen:?} vs {}", layout.strategy);
 }
+
+/// 100 x 100 sheet, no margins or gaps; the required label leaves a 100 x 40 strip.
+fn strip() -> (Settings, LabelSpec) {
+    let mut s = settings();
+    (s.sheet.width, s.sheet.height) = (100.0, 100.0);
+    s.sheet.margins = Margins::uniform(0.0);
+    s.sheet.respect_printer_area = false;
+    (s.spacing_x, s.spacing_y, s.min_distance) = (0.0, 0.0, 0.0);
+    (s.fill_leftover, s.auto_fill) = (true, false);
+    (s, label(1, 100.0, 60.0, 1))
+}
+
+fn filler(id: u32, w: f64, h: f64, qty: u32) -> LabelSpec { LabelSpec { required: false, can_rotate: false, ..label(id, w, h, qty) } }
+
+fn count(l: &Layout, id: u32) -> usize { l.placements.iter().filter(|p| p.label_id == id).count() }
+
+#[test]
+fn list_order_filling_skips_what_does_not_fit_and_tries_the_next() {
+    let (s, main) = strip();
+    // the big filler is listed first and fits nowhere in the strip; the small ones after it still go in
+    let labels = [main, filler(2, 60.0, 60.0, 1), filler(3, 50.0, 40.0, 1), filler(4, 50.0, 40.0, 1)];
+    let l = optimize(&labels, &s).unwrap();
+    assert_valid(&l, &labels, &s);
+    assert_eq!((l.pages, count(&l, 2), count(&l, 3), count(&l, 4)), (1, 0, 1, 1));
+}
+
+#[test]
+fn fillers_never_add_a_page_and_off_places_none() {
+    let (mut s, main) = strip();
+    let labels = [main, filler(2, 50.0, 40.0, 50)];
+    let l = optimize(&labels, &s).unwrap();
+    assert_valid(&l, &labels, &s);
+    assert_eq!((l.pages, count(&l, 2)), (1, 2));
+    s.fill_leftover = false;
+    let l = optimize(&labels, &s).unwrap();
+    assert_valid(&l, &labels, &s);
+    assert_eq!((l.pages, count(&l, 2), l.placements.len()), (1, 0, 1));
+}

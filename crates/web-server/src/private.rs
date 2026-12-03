@@ -3,6 +3,7 @@
 //! every call needs the API key. It owns the artwork and sheet settings (by id), prints jobs,
 //! and mints the one-time links that let a signed-in user of the host open the screens.
 
+use crate::results;
 use crate::state::{bad, blocking, random_hex, same, store, Name, Shared};
 use app_core::job::{self, Job};
 use app_core::library::{self, LibraryEntry, LibraryItem};
@@ -30,6 +31,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/v1/artwork/{id}/variables", put(variables))
         .route("/v1/print", post(print))
         .route("/v1/jobs", post(job_link))
+        .route("/v1/jobs/{id}", get(job_results))
+        .route("/v1/preview", get(preview))
         .route("/v1/sessions", post(session_link))
         .layer(DefaultBodyLimit::max(crate::public::MAX_UPLOAD))
         .layer(middleware::from_fn_with_state(shared.clone(), guard))
@@ -50,6 +53,8 @@ async fn info(State(s): State<Arc<Shared>>) -> Response {
         "name": "label-layout",
         "version": env!("CARGO_PKG_VERSION"),
         "api": API_VERSION,
+        // additions a caller can test for; `api` only changes when something existing changes meaning
+        "features": ["fillers", "skuSessions", "jobResults", "preview"],
         // constants are fixed; which other layers are variables is chosen per artwork, starting from `settings.variableNames`
         "vocabulary": {
             "constants": { pdf_tools::ALWAYS_SHOWN: "always shown", pdf_tools::NEVER_SHOWN: "never shown" },
@@ -133,16 +138,56 @@ async fn job_link(State(s): State<Arc<Shared>>, Json(job): Json<Job>) -> Respons
         job::settings(&s.dirs.presets(), &job)?;
         // shortcut: stored jobs are only cleaned up when a new one is made; fine for a few a day
         for old in std::fs::read_dir(s.dirs.jobs()).into_iter().flatten().flatten() {
-            if old.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > Duration::from_secs(7 * 86400))) { let _ = std::fs::remove_file(old.path()); }
+            let keep = if old.file_name().to_string_lossy().ends_with(results::SUFFIX) { results::KEEP } else { Duration::from_secs(7 * 86400) };
+            if old.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > keep)) { let _ = std::fs::remove_file(old.path()); }
         }
         let id = random_hex(16)?;
         std::fs::write(s.dirs.jobs().join(format!("{id}.json")), serde_json::to_vec(&job).map_err(|e| e.to_string())?).map_err(|e| format!("Cannot store the job: {e}"))?;
+        results::start(&s.dirs, &id)?;
         Ok(serde_json::json!({ "id": id, "url": s.link(&format!("job={id}&ticket={}", s.new_ticket()?)) }))
     }).await;
     match done { Ok(v) => Json(v).into_response(), Err(e) => bad(e) }
 }
 
-/// A one-time link that opens the screens, logged in.
-async fn session_link(State(s): State<Arc<Shared>>) -> Response {
-    match s.new_ticket() { Ok(t) => Json(serde_json::json!({ "url": s.link(&format!("ticket={t}")) })).into_response(), Err(e) => bad(e) }
+/// What a job opened in the screens has exported so far.
+async fn job_results(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> Response {
+    match results::read(&s.dirs, &id) {
+        Some(v) => Json(v).into_response(),
+        None => (StatusCode::NOT_FOUND, "There is no such label job; results are kept for 90 days.").into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct PreviewQuery { artwork: String, sku: String }
+
+/// One label of a SKU as it prints, its variables showing the artwork's sample text.
+async fn preview(State(s): State<Arc<Shared>>, Query(q): Query<PreviewQuery>) -> Response {
+    let done = blocking(move || {
+        let item = library::list(&s.dirs.library()).items.into_iter().find(|i| i.entry.id == q.artwork && !i.missing)
+            .ok_or("This artwork is not in the library.")?;
+        let entry = &item.entry;
+        let layer = library::layer_for_sku(entry, &q.sku)?;
+        let texts = entry.layers.iter().filter(|l| entry.variable_layers.contains(&l.name)).map(|l| (l.name.clone(), l.text.clone())).collect();
+        job::preview_label(&item.path, Some(layer), texts, entry.variable_layers.clone())
+    }).await;
+    match done { Ok(pdf) => ([(header::CONTENT_TYPE, "application/pdf")], pdf).into_response(), Err(e) => bad(e) }
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct SessionRequest { sku: Option<String> }
+
+/// A one-time link that opens the screens, logged in. With `{"sku": "..."}` they open on the
+/// library, at the artwork holding that SKU. The body is optional.
+async fn session_link(State(s): State<Arc<Shared>>, body: Bytes) -> Response {
+    let request: SessionRequest = if body.is_empty() { Default::default() } else {
+        match serde_json::from_slice(&body) { Ok(r) => r, Err(e) => return bad(format!("Bad request: {e}")) }
+    };
+    // these characters need no escaping in the link
+    let valid = |k: &str| !k.is_empty() && k.len() <= 100 && k.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b));
+    if request.sku.as_deref().is_some_and(|k| !valid(k)) {
+        return bad("A SKU for a link may hold up to 100 letters, digits, dots, dashes and underscores.".into());
+    }
+    let sku = request.sku.map(|k| format!("sku={k}&")).unwrap_or_default();
+    match s.new_ticket() { Ok(t) => Json(serde_json::json!({ "url": s.link(&format!("{sku}ticket={t}")) })).into_response(), Err(e) => bad(e) }
 }

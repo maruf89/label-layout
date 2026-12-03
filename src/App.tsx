@@ -39,12 +39,15 @@ export default function App() {
     if (typeof f === 'string') await openProject(f)
   }
   useEffect(() => { void refreshLibrary() }, [refreshLibrary])
-  // Another program can open this page with ?job=<id>: load that job and show its preview.
+  // Another program can open this page with ?job=<id> (load that job and show its preview) or
+  // ?sku=<sku> (show the library at the artwork for it).
   useEffect(() => {
-    const id = isWeb ? new URLSearchParams(window.location.search).get('job') : null
-    if (!id) return
+    const query = new URLSearchParams(isWeb ? window.location.search : '')
+    const id = query.get('job'), sku = query.get('sku')
+    if (!id && !sku) return
     history.replaceState(null, '', window.location.pathname)
-    api.loadJob(id).then((job) => useStore.getState().loadJob(job)).catch((e) => setNotice({ kind: 'error', text: errorText(e) }))
+    if (id) api.loadJob(id).then((job) => useStore.getState().loadJob(job)).catch((e) => setNotice({ kind: 'error', text: errorText(e) }))
+    else if (sku) void useStore.getState().openSku(sku)
   }, [setNotice])
   const canOptimize = labels.some((l) => l.quantity > 0) && busy !== 'optimize'
   const canExport = !!layout && layout.placements.length > 0 && !stale

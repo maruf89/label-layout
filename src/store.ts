@@ -89,6 +89,10 @@ interface State {
   future: Snapshot[]
   library: LibraryItem[]
   libraryLoaded: boolean
+  /** Set when the screens were opened for one SKU; `artworkId` is what was uploaded for it since. */
+  skuRequest: { sku: string; artworkId: string | null } | null
+  openSku: (sku: string) => Promise<void>
+  dismissSku: () => void
   /** Plugin-wide: the layer names that new artwork takes as variables. */
   librarySettings: LibrarySettings
   saveLibrarySettings: (variableNames: string[]) => Promise<void>
@@ -106,6 +110,8 @@ interface State {
   duplicateLabel: (id: number) => void
   /** Replaces the job with one sent by another program, then lays it out for preview. */
   loadJob: (job: LoadedJob) => void
+  /** The job the screens were opened for; its exports are recorded for the host. */
+  jobId: string | null
   updateLabel: (id: number, patch: Partial<Label>) => void
   setSettings: (fn: (s: Settings) => Settings) => void
   resetSettings: () => void
@@ -167,12 +173,19 @@ export const useStore = create<State>((set, get) => ({
   nextId: 1,
   pinned: [],
   projectPath: null,
+  jobId: null,
   copyFiles: false,
   presets: [],
   past: [],
   future: [],
   library: [],
   libraryLoaded: false,
+  skuRequest: null,
+  openSku: async (sku) => {
+    set({ tab: 'library', skuRequest: { sku, artworkId: null } })
+    await get().refreshLibrary()
+  },
+  dismissSku: () => set({ skuRequest: null }),
   librarySettings: { variableNames: ['batch-date', 'batch-ref'] },
   saveLibrarySettings: async (variableNames) => {
     try { set({ librarySettings: await api.librarySaveSettings({ variableNames }) }) }
@@ -252,10 +265,10 @@ export const useStore = create<State>((set, get) => ({
   }),
   loadJob: (job) => {
     let nextId = 1
-    const labels = job.labels.map((r) => ({ ...labelFromLibrary(r.item, nextId++), quantity: r.quantity, layer: r.layer, variables: r.variables, name: r.name }))
+    const labels = job.labels.map((r) => ({ ...labelFromLibrary(r.item, nextId++), quantity: r.quantity, layer: r.layer, variables: r.variables, name: r.name, required: !r.optional, maxExtra: r.maxExtra }))
     set((s) => ({
       labels, nextId, settings: withDefaults(job.settings), layout: null, layoutSig: null, pinned: [], past: [], future: [], page: 0,
-      projectPath: null, copyFiles: false, tab: 'labels', notice: null, library: s.library,
+      projectPath: null, copyFiles: false, tab: 'labels', notice: null, library: s.library, jobId: job.id,
     }))
     void get().optimize()
   },
@@ -287,7 +300,7 @@ export const useStore = create<State>((set, get) => ({
     try {
       return await api.exportPdf({
         labels: labels.map(toInput), settings, pages: layout.pages, placements: layout.placements, outputPath, includeSummary,
-      })
+      }, get().jobId)
     } catch (e) {
       set({ notice: { kind: 'error', text: errorText(e) } })
       return null
@@ -399,7 +412,7 @@ export const useStore = create<State>((set, get) => ({
   },
 
   openProject: async (path) => {
-    set({ busy: 'project', notice: null })
+    set({ busy: 'project', notice: null, jobId: null })
     try {
       const { project, warnings } = await api.loadProject(path)
       const fresh = await api.inspect(project.labels.map((l) => l.path))
@@ -442,7 +455,7 @@ export const useStore = create<State>((set, get) => ({
 
   newProject: () => set({
     labels: [], settings: defaultSettings, layout: null, layoutSig: null, pinned: [], past: [], future: [], page: 0,
-    projectPath: null, copyFiles: false, nextId: 1, tab: 'labels', notice: null,
+    projectPath: null, copyFiles: false, nextId: 1, tab: 'labels', notice: null, jobId: null,
   }),
 
   refreshPresets: async () => {
@@ -484,6 +497,8 @@ export const useStore = create<State>((set, get) => ({
       const r = await api.libraryAdd(pdfs)
       set((s) => ({
         library: [...s.library, ...r.added],
+        // an upload made for a SKU (also one that was already in the library) is what gets connected to it
+        skuRequest: s.skuRequest && { ...s.skuRequest, artworkId: (r.added[0] ?? r.existing?.[0])?.id ?? s.skuRequest.artworkId },
         notice: r.skipped.length ? { kind: r.added.length ? 'info' : 'error', text: r.skipped.join('\n') }
           : { kind: 'info', text: `${r.added.length} label${r.added.length === 1 ? '' : 's'} added to the library.` },
       }))

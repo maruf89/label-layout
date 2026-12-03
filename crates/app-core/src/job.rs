@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_LABELS: usize = 200;
 const MAX_QTY: u32 = 100_000;
+const MAX_EXTRA: u32 = 1000;
 
 fn one() -> u32 { 1 }
 
@@ -31,6 +32,24 @@ pub struct JobLabel {
     #[serde(default)]
     pub variables: BTreeMap<String, String>,
     pub name: Option<String>,
+    /// A filler: `quantity` is its cap, it only takes leftover space and never opens a page.
+    #[serde(default)]
+    pub optional: bool,
+    /// Required labels only: extra copies that may fill leftover space.
+    #[serde(default)]
+    pub max_extra: u32,
+}
+
+/// How leftover space is filled, overriding the sheet settings.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Fill {
+    /// No fillers and no extra copies.
+    Off,
+    /// In job order; one that does not fit is skipped and the next is tried.
+    Priority,
+    /// The engine picks what covers the space best.
+    BestFit,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -42,6 +61,7 @@ pub struct Job {
     pub settings: Option<Settings>,
     #[serde(default)]
     pub include_summary: bool,
+    pub fill: Option<Fill>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -52,15 +72,19 @@ pub struct ResolvedLabel {
     pub variables: BTreeMap<String, String>,
     pub quantity: u32,
     pub name: String,
+    pub optional: bool,
+    pub max_extra: u32,
 }
 
 pub fn resolve(library_dir: &Path, job: &Job) -> Result<Vec<ResolvedLabel>, String> {
     if job.labels.is_empty() || job.labels.len() > MAX_LABELS { return Err(format!("A job needs 1 to {MAX_LABELS} labels.")); }
+    if job.labels.iter().all(|l| l.optional) { return Err("A job needs at least one label that is not optional: fillers never open a sheet.".into()); }
     let items = library::list(library_dir).items;
     job.labels.iter().map(|l| {
         let item = items.iter().find(|i| i.entry.id == l.artwork).filter(|i| !i.missing)
             .ok_or_else(|| format!("The artwork \"{}\" is not in the library.", l.artwork))?;
         if l.quantity == 0 || l.quantity > MAX_QTY { return Err(format!("\"{}\": the quantity must be from 1 to {MAX_QTY}.", item.entry.name)); }
+        if l.max_extra > MAX_EXTRA { return Err(format!("\"{}\": maxExtra can be at most {MAX_EXTRA}.", item.entry.name)); }
         if l.variables.iter().any(|(k, v)| k.len() > 100 || v.len() > 200) { return Err("A variable name or value is too long.".into()); }
         if let Some(unknown) = l.variables.keys().find(|k| !item.entry.variable_layers.contains(k)) {
             return Err(format!("\"{}\" has no variable layer called \"{unknown}\". Its variables are: {}.", item.entry.name,
@@ -79,16 +103,24 @@ pub fn resolve(library_dir: &Path, job: &Job) -> Result<Vec<ResolvedLabel>, Stri
             (Some(s), _) | (None, Some(s)) => format!("{} · {s}", item.entry.name),
             _ => item.entry.name.clone(),
         });
-        Ok(ResolvedLabel { item: item.clone(), layer, variables: l.variables.clone(), quantity: l.quantity, name })
+        Ok(ResolvedLabel {
+            item: item.clone(), layer, variables: l.variables.clone(), quantity: l.quantity, name,
+            optional: l.optional, max_extra: if l.optional { 0 } else { l.max_extra },
+        })
     }).collect()
 }
 
 pub fn settings(presets_dir: &Path, job: &Job) -> Result<Settings, String> {
-    match (&job.settings, &job.preset) {
-        (Some(s), _) => Ok(s.clone()),
-        (None, Some(name)) => crate::presets::load(presets_dir, name),
-        (None, None) => Ok(Settings::default()),
+    let mut s = match (&job.settings, &job.preset) {
+        (Some(s), _) => s.clone(),
+        (None, Some(name)) => crate::presets::load(presets_dir, name)?,
+        (None, None) => Settings::default(),
+    };
+    if let Some(fill) = job.fill {
+        s.fill_leftover = !matches!(fill, Fill::Off);
+        s.auto_fill = matches!(fill, Fill::BestFit);
     }
+    Ok(s)
 }
 
 pub fn inputs(resolved: &[ResolvedLabel]) -> Vec<LabelInput> {
@@ -97,7 +129,7 @@ pub fn inputs(resolved: &[ResolvedLabel]) -> Vec<LabelInput> {
         LabelInput {
             spec: LabelSpec {
                 id: i as u32 + 1, width: e.override_w.unwrap_or(e.detected_w), height: e.override_h.unwrap_or(e.detected_h),
-                quantity: r.quantity, can_rotate: e.can_rotate, required: true, max_extra: 0, whitespace: e.whitespace,
+                quantity: r.quantity, can_rotate: e.can_rotate, required: !r.optional, max_extra: r.max_extra, whitespace: e.whitespace,
             },
             path: Some(r.item.path.clone()), name: Some(r.name.clone()), layer: r.layer.clone(), texts: r.variables.clone(),
             variable_layers: e.variable_layers.clone(),

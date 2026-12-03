@@ -1,3 +1,6 @@
+# ALTERNATIVE, not recommended: on the host's origin the framed plugin can read the host's localStorage (login
+# tokens included). Prefer its own origin (nginx.conf.example; docs/PLUGIN.md "Where to serve it").
+#
 # Mounts Label Layout at /pll/label-layout/ inside the host's EXISTING server block (for example the one for
 # sales.saulaya.com). Paste the two locations in; nothing else of the host's config changes.
 #

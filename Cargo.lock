@@ -1335,6 +1335,7 @@ dependencies = [
  "app-core",
  "axum",
  "base64",
+ "chrono",
  "getrandom",
  "layout-core",
  "pdf-tools",

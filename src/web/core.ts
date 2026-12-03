@@ -40,7 +40,8 @@ export async function invoke<T>(cmd: string, args?: unknown, options?: { headers
   if (cmd === 'export_pdf') {
     const done = out as { path: string; pages: number; placements: number }
     download(done.path)
-    notifyHost({ type: 'exported', file: done.path.split('/').pop(), pages: done.pages, labels: done.placements })
+    const sent = (args as { request?: { placements?: { required: boolean }[] } } | undefined)?.request?.placements ?? []
+    notifyHost({ type: 'exported', file: done.path.split('/').pop(), pages: done.pages, labels: done.placements, fillers: sent.filter((p) => !p.required).length, job: (args as { job?: string | null } | undefined)?.job ?? undefined })
   }
   if (cmd === 'write_svg') download((args as { path: string }).path)
   return out as T

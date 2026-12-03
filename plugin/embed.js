@@ -4,7 +4,7 @@
 //
 //   <script src="embed.js"></script>
 //   const view = LabelLayout.mount(document.getElementById('labels'), url, {
-//     onExported: ({ file, pages, labels }) => { /* the user exported a PDF */ },
+//     onExported: ({ file, pages, labels, fillers, job }) => { /* the user exported a PDF */ },
 //   })
 //   view.destroy()
 (function () {
@@ -21,7 +21,7 @@
       if (e.source !== frame.contentWindow || e.origin !== origin) return
       var d = e.data
       if (!d || d.source !== 'label-layout') return
-      if (d.type === 'exported' && handlers.onExported) handlers.onExported({ file: d.file, pages: d.pages, labels: d.labels })
+      if (d.type === 'exported' && handlers.onExported) handlers.onExported({ file: d.file, pages: d.pages, labels: d.labels, fillers: d.fillers, job: d.job })
     }
     window.addEventListener('message', onMessage)
     container.replaceChildren(frame)

@@ -27,7 +27,7 @@ export function createClient({ url, key, fetch = globalThis.fetch }) {
   const name = (n) => `name=${encodeURIComponent(n)}`
 
   return {
-    /** What this plugin is: `{ name, version, api, vocabulary: { constants, captionSuffix }, settings: { variableNames } }`. */
+    /** What this plugin is: `{ name, version, api, features, vocabulary: { constants, captionSuffix }, settings: { variableNames } }`. */
     info: async () => (await call('GET', '/v1/info')).json(),
     /** All artwork: `{ items: [{ id, name, layers: [{name, role, on, text}], variableLayers, layerSkus, detectedW, detectedH, ... }] }`. */
     artwork: async () => (await call('GET', '/v1/artwork')).json(),
@@ -49,7 +49,11 @@ export function createClient({ url, key, fetch = globalThis.fetch }) {
     },
     /** Stores a job for the screens. `url` is a one-time link (5 minutes): give it to the signed-in user's browser. */
     openJob: async (job) => (await call('POST', '/v1/jobs', { json: job })).json(),
-    /** A one-time link that opens the screens without a job. */
-    openScreens: async () => (await call('POST', '/v1/sessions')).json(),
+    /** What a job opened with `openJob` has exported: `{ id, createdAt, exports: [{ id, at, file, pages, labels }] }`. Feature `jobResults`. */
+    jobResult: async (id) => (await call('GET', `/v1/jobs/${encodeURIComponent(id)}`)).json(),
+    /** One label of a SKU as it prints (a PDF Buffer). Feature `preview`. */
+    preview: async (artwork, sku) => Buffer.from(await (await call('GET', `/v1/preview?artwork=${encodeURIComponent(artwork)}&sku=${encodeURIComponent(sku)}`)).arrayBuffer()),
+    /** A one-time link that opens the screens without a job. With `{ sku }`, on the library at that SKU's artwork. */
+    openScreens: async (opts) => (await call('POST', '/v1/sessions', opts?.sku ? { json: { sku: opts.sku } } : {})).json(),
   }
 }
