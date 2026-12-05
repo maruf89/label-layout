@@ -4,6 +4,7 @@ import { downloadDir } from '@tauri-apps/api/path'
 import { api, errorText } from '../lib/api'
 import { isWeb } from '../lib/platform'
 import { renderSheetPng } from '../lib/png'
+import { pdfToJpgs } from '../lib/jpg'
 import type { ExportReport } from '../lib/types'
 import { cleanStem, recallExport, rememberExport } from '../lib/exportMemory'
 import { projectName, toInput, useStore } from '../store'
@@ -14,6 +15,8 @@ export default function ExportDialog({ onClose }: { onClose: () => void }) {
   const remembered = recallExport(projectPath)
   const [summary, setSummary] = useState(false)
   const [png, setPng] = useState(false)
+  const [jpg, setJpg] = useState(false)
+  const [jpgFiles, setJpgFiles] = useState<string[]>([])
   const [pngFiles, setPngFiles] = useState<string[]>([])
   const [working, setWorking] = useState(false)
   const [folder, setFolder] = useState(remembered?.folder ?? '')
@@ -35,6 +38,24 @@ export default function ExportDialog({ onClose }: { onClose: () => void }) {
     if (!r) return
     rememberExport(projectPath, { folder, stem: cleanStem(name) })
     setReport(r)
+    if (jpg && layout) {
+      setWorking(true)
+      try {
+        const stem = file.replace(/\.pdf$/i, '')
+        const written: string[] = []
+        // From the verified PDF itself, so the JPG shows exactly what the PDF prints (no summary page).
+        await pdfToJpgs(await api.readPdf(r.path), layout.pages, async (bytes, n) => {
+          const path = `${base}${stem}-sheet-${n}.jpg`
+          await api.writePng(path, bytes)
+          written.push(path)
+        })
+        setJpgFiles(written)
+      } catch (e) {
+        setNotice({ kind: 'error', text: `The PDF was exported, but the JPG failed: ${errorText(e)}` })
+      } finally {
+        setWorking(false)
+      }
+    }
     if (png && layout) {
       setWorking(true)
       try {
@@ -88,6 +109,10 @@ export default function ExportDialog({ onClose }: { onClose: () => void }) {
                   <span>Add a summary page<span className="block text-xs text-slate-500">Counts per label and per sheet, as an extra last page. Don't print it with the sheets.</span></span>
                 </label>
                 <label className="flex items-start gap-2 text-sm text-slate-700">
+                  <input type="checkbox" checked={jpg} onChange={(e) => setJpg(e.target.checked)} className="mt-1 h-4 w-4 accent-indigo-600" />
+                  <span>Also save a 300 dpi JPG of each sheet<span className="block text-xs text-slate-500">For printing where the PDF gives trouble. Print at 100%.</span></span>
+                </label>
+                <label className="flex items-start gap-2 text-sm text-slate-700">
                   <input type="checkbox" checked={png} onChange={(e) => setPng(e.target.checked)} className="mt-1 h-4 w-4 accent-indigo-600" />
                   <span>Also save a preview image (PNG) of each sheet<span className="block text-xs text-slate-500">A raster proof for quick sharing; the PDF stays vector.</span></span>
                 </label>
@@ -107,7 +132,8 @@ export default function ExportDialog({ onClose }: { onClose: () => void }) {
             <ul className="mt-4 space-y-1.5 text-sm text-slate-700">
               {report.checks.map((c, i) => <li key={i} className="flex gap-2"><span className="text-emerald-600">✓</span>{c}</li>)}
             </ul>
-            {working && <p className="mt-3 text-sm text-slate-500">Rendering preview images…</p>}
+            {working && <p className="mt-3 text-sm text-slate-500">Rendering images…</p>}
+            {jpgFiles.length > 0 && <p className="mt-3 break-all text-xs text-slate-500">JPG: {jpgFiles.join(', ')}</p>}
             {pngFiles.length > 0 && <p className="mt-3 break-all text-xs text-slate-500">Preview image{pngFiles.length > 1 ? 's' : ''}: {pngFiles.join(', ')}</p>}
             {report.warnings.length > 0 && <div className="mt-3 text-xs text-amber-700">{report.warnings.map((w, i) => <div key={i}>⚠ {w}</div>)}</div>}
             <p className="mt-3 text-xs text-slate-500">Print at 100% / “Actual size”. Turn off “fit to page” in the print dialog.</p>

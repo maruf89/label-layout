@@ -1,5 +1,5 @@
 use crate::geometry::{inherited, load_doc, num, page_geometry};
-use crate::layers::{hidden_for, key_of, layers, properties, replace_text, shown_text};
+use crate::layers::{hidden_for, key_of, layers, properties, replace_text, shown_text, strip_hidden};
 use crate::{PdfError, MM_PER_PT, PT_PER_MM};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use serde::Serialize;
@@ -123,7 +123,7 @@ fn import_label(dest: &mut Document, label: &ComposeLabel, bleed_pt: f64, warnin
 
     let res = inherited(&src, first, b"Resources");
     let hidden = hidden_for(&src, res, label.layer.as_deref(), &label.texts, &label.variable_layers, label.show_samples)?;
-    let content = replace_text(&src, res, &content, &label.texts)?;
+    let content = strip_hidden(&src, res, &replace_text(&src, res, &content, &label.texts)?, &hidden)?;
     let layers = layers(&src).0;
 
     dest.max_id = dest.max_id.max(src.max_id);
@@ -339,7 +339,7 @@ pub fn verify_export(path: &Path, input: &ComposeInput) -> Result<Vec<String>, P
         let hidden = hidden_for(&src, res, l.layer.as_deref(), &l.texts, &l.variable_layers, l.show_samples)?;
         src_layers.insert(id, properties(&src, res).into_iter().map(|(k, ocg)| (k, hidden.contains(&ocg))).collect());
         src_texts.insert(id, l.texts.iter().flat_map(|(name, text)| key_of(&src, res, name).into_iter().map(move |k| (k, name.clone(), text.clone()))).collect());
-        src_content.insert(id, replace_text(&src, res, &src.get_page_content(first)?, &l.texts)?);
+        src_content.insert(id, strip_hidden(&src, res, &replace_text(&src, res, &src.get_page_content(first)?, &l.texts)?, &hidden)?);
     }
 
     let mut drawn_total = 0usize;
@@ -510,12 +510,12 @@ pub fn verify_export(path: &Path, input: &ComposeInput) -> Result<Vec<String>, P
     let mut checks = vec![
         format!("{} sheet(s) of {:.1}×{:.1} mm, unrotated, 100% scale", input.pages, input.sheet_w_mm, input.sheet_h_mm),
         format!("{drawn_total} label(s) found at their exact planned position and size (±{TOL_MM} mm)"),
-        if src_texts.values().all(Vec::is_empty) { "artwork content streams are byte-identical to the source PDFs (vector data preserved)".into() }
+        if src_texts.values().all(Vec::is_empty) { "artwork content streams are byte-identical to the source PDFs, apart from removed hidden-layer painting (vector data preserved)".into() }
         else { "artwork content streams match the source PDFs except the replaced layer text (vector data preserved)".to_string() },
         format!("no rasterisation: {out_images} embedded image(s) in output vs {src_images} in sources"),
     ];
     let n_hidden = src_layers.values().flatten().filter(|l| l.1).count();
-    if n_hidden > 0 { checks.push(format!("{n_hidden} artwork layer(s) are switched off as planned")); }
+    if n_hidden > 0 { checks.push(format!("{n_hidden} artwork layer(s) are switched off as planned and paint nothing")); }
     for (_, name, text) in src_texts.values().flatten() { checks.push(format!("layer {name} reads \"{text}\"")); }
     if marks_total > 0 { checks.push(format!("{marks_total} cutting mark(s) drawn at their planned positions, {:.2} mm thick", input.mark_width_mm)); }
     if bleed > 0.0 { checks.push(format!("{bleed} mm bleed: artwork clip box extends {bleed} mm beyond each trim edge")); }

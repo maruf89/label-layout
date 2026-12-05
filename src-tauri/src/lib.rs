@@ -190,13 +190,12 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// Writes the raw request body to the (percent-encoded) path in the `path` header.
-/// Only PNG files are accepted: this exists for the optional preview-image export.
+/// Only PNG and JPG images are accepted: this exists for the optional image export.
 #[tauri::command]
 fn write_png(request: Request<'_>) -> Result<(), String> {
     let InvokeBody::Raw(data) = request.body() else { return Err("No image data received.".into()) };
     let path = request.headers().get("path").and_then(|v| v.to_str().ok()).map(percent_decode).ok_or("No file path given.")?;
-    if !path.to_ascii_lowercase().ends_with(".png") { return Err("Only .png files can be written here.".into()); }
-    if data.len() < 8 || &data[1..4] != b"PNG" { return Err("The data is not a PNG image.".into()); }
+    app_core::check_image(std::path::Path::new(&path), data)?;
     std::fs::write(&path, data).map_err(|e| format!("Cannot write {path}: {e}"))
 }
 

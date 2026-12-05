@@ -3,11 +3,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../lib/api', () => ({
-  api: { exportPdf: vi.fn(async (r: { outputPath: string }) => ({ path: r.outputPath, pages: 1, placements: 1, checks: [], warnings: [] })), writePng: vi.fn() },
+  api: { exportPdf: vi.fn(async (r: { outputPath: string }) => ({ path: r.outputPath, pages: 1, placements: 1, checks: [], warnings: [] })), writePng: vi.fn(), readPdf: vi.fn(async () => new ArrayBuffer(1)) },
   errorText: (e: unknown) => String(e),
   inTauri: () => false,
 }))
 vi.mock('../lib/thumbs', () => ({ forgetThumbnail: () => {}, thumbnail: async () => '' }))
+vi.mock('../lib/jpg', () => ({ pdfToJpgs: vi.fn(async (_d: ArrayBuffer, pages: number, save: (b: Uint8Array, n: number) => Promise<void>) => { for (let n = 1; n <= pages; n++) await save(new Uint8Array(1), n) }) }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ save: vi.fn(), open: vi.fn(), ask: vi.fn() }))
 vi.mock('@tauri-apps/api/path', () => ({ downloadDir: vi.fn(async () => '/Users/me/Downloads') }))
 
@@ -74,5 +75,14 @@ describe('export dialog', () => {
     useStore.setState({ projectPath: '/p/one.labellayout' })
     render(<ExportDialog onClose={() => {}} />)
     expect((screen.getByLabelText('File name') as HTMLInputElement).value).toBe('one-out')
+  })
+
+  it('writes a JPG per sheet from the exported PDF when asked', async () => {
+    render(<ExportDialog onClose={() => {}} />)
+    await screen.findByDisplayValue('/Users/me/Downloads')
+    fireEvent.click(screen.getByText('Also save a 300 dpi JPG of each sheet'))
+    fireEvent.click(screen.getByText('Export'))
+    await screen.findByText(/JPG: .*labels-sheet-1\.jpg/)
+    expect(vi.mocked(api.readPdf)).toHaveBeenCalledWith('/Users/me/Downloads/labels.pdf')
   })
 })

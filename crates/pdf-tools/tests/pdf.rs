@@ -544,3 +544,32 @@ fn layers_are_described_with_their_roles() {
     let plain = write(&SampleSpec::new("P", 40.0, 30.0, (0.5, 0.5, 0.5)), "plain-layers.pdf");
     assert!(inspect_file(&plain).unwrap().layers.is_empty());
 }
+
+/// Older macOS viewers and printer drivers ignore layer visibility, so hidden layers must not
+/// paint at all, not merely be flagged off.
+#[test]
+fn hidden_layers_draw_nothing_even_for_viewers_that_ignore_layers() {
+    let src = tmp("layered-strip.pdf");
+    let mut doc = pdf_tools::testutil::make_layered_label_pdf("0123456789-/LOT");
+    let page = *doc.get_pages().values().next().unwrap();
+    let mut content = doc.get_page_content(page).unwrap();
+    // hidden layer (MC0): every kind of painting, plus state that later artwork relies on
+    content.extend_from_slice(b"\n/OC /MC0 BDC 0.5 g 11 11 1 1 re S BT /F9 4 Tf (secret) Tj [(se) 2 (cret)] TJ ET /X1 Do /S1 sh BI /W 1 /H 1 /CS /G /BPC 8 ID x EI EMC 7 7 1 1 re f\n");
+    let id = doc.add_object(lopdf::Stream::new(lopdf::dictionary! {}, content));
+    doc.get_object_mut(page).unwrap().as_dict_mut().unwrap().set("Contents", id);
+    doc.save(&src).unwrap();
+
+    let input = layered_input(src, "sku-a", "LOT 1");
+    let out = tmp("layered-strip-out.pdf");
+    compose(&input, &out).unwrap();
+    let doc = Document::load(&out).unwrap();
+    let form = doc.objects.values().filter_map(|o| o.as_stream().ok())
+        .find(|s| s.dict.get(b"Subtype").ok().and_then(|v| v.as_name().ok()) == Some(b"Form")).unwrap();
+    let text = String::from_utf8_lossy(&form.decompressed_content().unwrap_or_else(|_| form.content.clone())).into_owned();
+    for gone in [" Do", " sh", "BI ", "re S"] { assert!(!text.contains(gone), "{gone} still drawn: {text}"); }
+    assert!(text.contains("3 Tr (secret) Tj 0 Tr"), "hidden text is still visible: {text}");
+    assert!(text.contains("0.5 g") && text.contains("7 7 1 1 re f"), "{text}");
+    // MC0 (hidden), MC3 (sku-b) and MC6's caption stays: it belongs to the shown date
+    assert!(text.contains("/MC0 BDC 0 0 1 1 re n EMC") && text.contains("/MC3 BDC 0 0 1 1 re n EMC"), "{text}");
+    assert!(text.contains("/MC1 BDC 0 0 1 1 re f EMC") && text.contains("/MC2 BDC 0 0 1 1 re f EMC"), "{text}");
+}

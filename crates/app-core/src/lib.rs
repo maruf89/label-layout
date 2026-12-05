@@ -184,3 +184,15 @@ pub mod job;
 pub mod library;
 pub mod presets;
 pub mod project;
+
+/// The only images the shells write for the screens: a PNG or JPG whose bytes match its name.
+pub fn check_image(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    let magic: &[u8] = match ext.as_deref() {
+        Some("png") => b"\x89PNG",
+        Some("jpg") => b"\xff\xd8\xff",
+        _ => return Err("Only .png and .jpg files can be written here.".into()),
+    };
+    if !data.starts_with(magic) { return Err("The data is not an image of that type.".into()); }
+    Ok(())
+}

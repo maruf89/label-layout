@@ -113,8 +113,7 @@ async fn upload(State(s): State<Arc<Shared>>, Query(q): Query<Name>, body: Bytes
 async fn write_png(State(s): State<Arc<Shared>>, Query(q): Query<FilePath>, body: Bytes) -> Response {
     let done = blocking(move || {
         let p = within(&s.dirs.exports(), &q.path)?;
-        if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) { return Err("Only .png files can be written here.".into()); }
-        if body.len() < 8 || &body[1..4] != b"PNG" { return Err("The data is not a PNG image.".into()); }
+        app_core::check_image(&p, &body)?;
         std::fs::write(&p, &body).map_err(|e| format!("Cannot save the image: {e}"))
     }).await;
     match done { Ok(()) => Json(()).into_response(), Err(e) => bad(e) }

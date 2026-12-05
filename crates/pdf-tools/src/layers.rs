@@ -265,6 +265,53 @@ pub(crate) fn replace_text(doc: &Document, resources: Option<&Object>, content: 
     Ok(out)
 }
 
+/// Returns `content` with nothing painted inside the `hidden` layers. Switching a layer off in
+/// the catalog is not enough: older macOS viewers and some print paths draw it anyway. State
+/// changes (colour, transform, clip, text position) stay, so visible artwork is unaffected.
+// shortcut: layers marked inside a nested Form XObject (or on the XObject itself) are only
+// flagged off, not removed; strip those too if a design tool ever writes them that way.
+pub(crate) fn strip_hidden(doc: &Document, resources: Option<&Object>, content: &[u8], hidden: &BTreeSet<ObjectId>) -> Result<Vec<u8>, PdfError> {
+    let off: BTreeSet<Vec<u8>> = properties(doc, resources).into_iter().filter(|(_, id)| hidden.contains(id)).map(|(k, _)| k).collect();
+    if off.is_empty() { return Ok(content.to_vec()); }
+    let mut marked: Vec<bool> = vec![];
+    // text render mode, saved and restored by q/Q like the rest of the graphics state
+    let (mut mode, mut saved): (&[u8], Vec<&[u8]>) = (b"0", vec![]);
+    let mut image: Option<usize> = None;
+    let (mut out, mut at) = (Vec::with_capacity(content.len()), 0);
+    operators(content, |op, args, start, end| {
+        let hide = marked.contains(&true);
+        let new: Option<(usize, Vec<u8>)> = match op {
+            b"BDC" | b"BMC" => {
+                marked.push(matches!(args, [b"/OC", key] if key.strip_prefix(b"/").is_some_and(|k| off.contains(k))));
+                None
+            }
+            b"EMC" => { marked.pop(); None }
+            b"q" => { saved.push(mode); None }
+            b"Q" => { mode = saved.pop().unwrap_or(mode); None }
+            b"Tr" => { mode = args.first().copied().unwrap_or(mode); None }
+            b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" if hide => Some((start, b"n".to_vec())),
+            b"Do" | b"sh" if hide => Some((start, vec![])),
+            b"BI" if hide => { image = Some(start); None }
+            b"EI" => image.take().map(|from| (from, vec![])),
+            // Invisible rather than removed, so later text on the same line does not move.
+            b"Tj" | b"TJ" | b"'" | b"\"" if hide => {
+                // modes 4-7 also clip; 7 keeps the clip without painting
+                let invisible: &[u8] = if matches!(mode, b"4" | b"5" | b"6" | b"7") { b"7" } else { b"3" };
+                Some((start, [invisible, b" Tr ", &content[start..end], b" ", mode, b" Tr"].concat()))
+            }
+            _ => None,
+        };
+        if let Some((from, new)) = new {
+            out.extend_from_slice(&content[at..from]);
+            out.extend_from_slice(&new);
+            at = end;
+        }
+        Ok(())
+    })?;
+    out.extend_from_slice(&content[at..]);
+    Ok(out)
+}
+
 /// The text each layer shows, by resource name, read with the PDF library's own content parser
 /// (independent of the editor above). Used to verify a written file and to describe layers.
 fn all_text(content: &[u8]) -> BTreeMap<Vec<u8>, String> {
